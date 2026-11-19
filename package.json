@@ -1,0 +1,40 @@
+{
+  "name": "glb-inspector",
+  "version": "0.5.1",
+  "private": true,
+  "license": "MIT",
+  "description": "Browser-based GLB inspection tool for ecommerce catalog readiness",
+  "type": "module",
+  "scripts": {
+    "samples": "node scripts/generate-samples.mjs",
+    "predev": "npm run samples",
+    "dev": "vite",
+    "prebuild": "npm run samples",
+    "build": "tsc --noEmit && vite build",
+    "postbuild": "node scripts/check-dist.mjs",
+    "optimize-header-art": "node scripts/optimize-header-art.mjs",
+    "verify:optimize": "node scripts/verify-optimize.mjs preview",
+    "verify:e2e": "node scripts/verify-e2e.mjs preview",
+    "preview": "vite preview",
+    "notices": "node scripts/generate-notices.mjs",
+    "test": "vitest --run"
+  },
+  "dependencies": {
+    "@gltf-transform/core": "4.5.1",
+    "@gltf-transform/extensions": "4.5.1",
+    "@gltf-transform/functions": "4.5.1",
+    "gltf-validator": "2.0.0-dev.3.10",
+    "three": "0.172.0"
+  },
+  "devDependencies": {
+    "@types/three": "0.172.0",
+    "@vitest/browser": "3.2.2",
+    "@vitest/coverage-v8": "3.2.2",
+    "fast-check": "3.23.2",
+    "jsdom": "26.1.0",
+    "sharp": "0.35.5",
+    "typescript": "5.7.3",
+    "vite": "6.3.5",
+    "vitest": "3.2.2"
+  }
+}

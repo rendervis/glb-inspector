@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- Browser-enforced privacy backstop: scripts and requests may only use this origin, data: and blob:. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' data: blob: ws://localhost:* ws://127.0.0.1:*; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>GLB Inspector</title>
+  </head>
+  <body>
+    <a class="skip-link" href="#inspector">Skip to findings</a>
+    <div id="app" class="app" data-state="booting">
+      <header class="topbar">
+        <div class="brand">
+          <svg class="brand__mark" viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path fill="currentColor" d="M12 2.5c-4.2 0-7.5 3.2-7.5 7.4v10.2c0 .6.7.9 1.1.5l1.6-1.5a.8.8 0 0 1 1.1 0l1.5 1.4c.3.3.8.3 1.1 0l1.5-1.4a.8.8 0 0 1 1.1 0l1.5 1.4c.3.3.8.3 1.1 0l1.5-1.4a.8.8 0 0 1 1.1 0l1.6 1.5c.4.4 1.1.1 1.1-.5V9.900c0-4.200-3.300-7.400-7.500-7.400z"/><circle cx="9.200" cy="10" r="1.300" fill="#fff"/><circle cx="14.800" cy="10" r="1.300" fill="#fff"/></svg>
+          <div class="brand__text"><h1>GLB Inspector</h1><p class="brand__tagline" id="tagline">Inspect furniture models. Reduce file size. Preserve configurable parts.</p></div>
+        </div>
+        <div class="file-chip" id="file-chip" hidden>
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.800" stroke-linejoin="round" d="M12 3 4 7.500v9L12 21l8-4.500v-9L12 3zm0 9 8-4.500M12 12v9m0-9L4 7.500"/></svg>
+          <span id="file-name" class="file-chip__name"></span>
+          <span id="file-size" class="file-chip__size"></span>
+        </div>
+        <span class="local-badge" title="The model is read and analysed inside this browser tab. Nothing is uploaded.">
+          <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M7 11V8a5 5 0 0 1 10 0v3M6 11h12v9H6z"/></svg>
+          Local only
+        </span>
+        <div class="header-art" id="header-art" aria-hidden="true">
+          <img src="assets/haunted-lab-header-1x.webp" srcset="assets/haunted-lab-header-1x.webp 1x, assets/haunted-lab-header-2x.webp 2x" alt="" aria-hidden="true" width="122" height="48" decoding="async" />
+          <span class="header-art__scan"></span>
+        </div>
+        <div class="topbar__actions">
+          <details class="menu" id="samples-menu">
+            <summary class="btn">Samples</summary>
+            <div class="menu__panel">
+              <button type="button" class="menu__item" data-sample="lounge-chair.glb">Lounge chair<span>textured, with fabric variants and real joints</span></button>
+              <button type="button" class="menu__item" data-sample="side-table.glb">Side table<span>clean, under the limits</span></button>
+              <button type="button" class="menu__item" data-sample="side-table-dense.glb">Carved table<span>over the file-size and triangle budgets</span></button>
+              <button type="button" class="menu__item" data-sample="optimize-demo.glb">Table to optimize<span>duplicate data, shared and large textures</span></button>
+              <button type="button" class="menu__item" data-sample="defects-demo.glb">Chair with defects<span>missing UVs, a broken texture, an oversized texture</span></button>
+            </div>
+          </details>
+          <button type="button" id="budgets-open" class="btn">Budgets</button>
+          <button type="button" id="open-btn" class="btn">Open GLB</button>
+          <button type="button" id="export-btn" class="btn btn--primary" disabled title="Available when a file is open and its analysis has finished">Export report</button>
+        </div>
+        <input id="file-input" type="file" accept=".glb,model/gltf-binary" hidden />
+      </header>
+
+      <section id="summary" class="summary" aria-label="Inspection summary"></section>
+
+      <div class="mobile-tabs" role="tablist" aria-label="Workspace sections">
+        <button type="button" role="tab" id="mtab-objects" data-mtab="objects" aria-selected="false">Objects</button>
+        <button type="button" role="tab" id="mtab-viewer" data-mtab="viewer" aria-selected="true">Viewer</button>
+        <button type="button" role="tab" id="mtab-inspector" data-mtab="inspector" aria-selected="false">Findings</button>
+      </div>
+
+      <main id="workspace" class="workspace" data-mobile-tab="viewer">
+        <aside id="panel-objects" class="panel panel--objects" aria-labelledby="objects-title">
+          <div class="panel__head">
+            <h2 id="objects-title">Objects</h2>
+            <span id="objects-count" class="panel__meta"></span>
+          </div>
+          <input id="object-search" class="search" type="search" placeholder="Search objects&hellip;" aria-label="Search objects" autocomplete="off" />
+          <div id="object-tree" class="tree" role="tree" aria-labelledby="objects-title"></div>
+        </aside>
+
+        <section id="viewer-pane" class="viewer-pane" aria-label="3D viewer. Keys: 1 to 4 change the view, F frames the selection, Escape clears it." tabindex="0" aria-keyshortcuts="1 2 3 4 F Escape">
+          <div id="viewer-canvas" class="viewer-canvas"></div>
+          <div id="bounds-labels" class="bounds-labels" aria-hidden="true"></div>
+          <div id="dim-readout" class="dim-readout" aria-hidden="true"></div>
+          <div class="view-modes" role="radiogroup" aria-label="View mode" id="view-modes"></div>
+          <div id="mode-hint" class="mode-hint" role="status"></div>
+          <div class="viewport-actions" role="group" aria-label="Viewport actions">
+            <button type="button" id="frame-model-btn" class="btn btn--dark" disabled>Frame model</button>
+            <button type="button" id="frame-selection-btn" class="btn btn--dark" disabled>Frame selection</button>
+            <button type="button" id="clear-selection-btn" class="btn btn--dark" disabled>Clear selection</button>
+            <label class="toggle"><input type="checkbox" id="bounds-toggle" disabled /> Width and depth</label>
+          </div>
+          <div id="selection-label" class="selection-label" hidden></div>
+          <div id="variant-label" class="variant-label" role="status" hidden></div>
+          <div id="context-lost" class="context-lost" role="status" hidden>
+            <span id="context-lost-text">The 3D view lost its graphics context.</span>
+            <button type="button" id="recreate-viewer-btn" class="btn btn--small">Recreate 3D view</button>
+          </div>
+          <div id="viewer-overlay" class="viewer-overlay" role="status"></div>
+          <div id="drop-hint" class="drop-hint" hidden>Drop the GLB to inspect it</div>
+        </section>
+
+        <aside id="inspector" class="panel panel--inspector" aria-label="Findings, materials and textures"></aside>
+      </main>
+      <section id="optimize-strip" class="strip" aria-labelledby="strip-title">
+        <div id="strip-body" class="strip__body"></div>
+      </section>
+      <p id="toast" class="toast" role="status" aria-live="polite"></p>
+    </div>
+
+    <dialog id="budgets-dialog" class="dialog" aria-labelledby="budgets-title">
+      <h2 id="budgets-title">Budgets</h2>
+      <p class="dialog__lead">Measurements over these limits become warnings. Changes apply immediately and are saved in this browser.</p>
+      <div class="dialog__field">
+        <label for="threshold-input">File size limit (MiB)</label>
+        <input id="threshold-input" type="number" inputmode="decimal" step="any" autocomplete="off" aria-describedby="threshold-error" />
+        <p id="threshold-error" class="field-error"></p>
+      </div>
+      <div class="dialog__field">
+        <label for="max-triangles-input">Triangle limit (drawn triangles)</label>
+        <input id="max-triangles-input" type="number" inputmode="numeric" step="1" autocomplete="off" aria-describedby="max-triangles-error" />
+        <p id="max-triangles-error" class="field-error"></p>
+      </div>
+      <div class="dialog__field">
+        <label for="max-materials-input">Material limit</label>
+        <input id="max-materials-input" type="number" inputmode="numeric" step="1" autocomplete="off" aria-describedby="max-materials-error" />
+        <p id="max-materials-error" class="field-error"></p>
+      </div>
+      <div class="dialog__field">
+        <label for="max-texture-input">Texture limit (px, longest side)</label>
+        <input id="max-texture-input" type="number" inputmode="numeric" step="1" autocomplete="off" aria-describedby="max-texture-error" />
+        <p id="max-texture-error" class="field-error"></p>
+      </div>
+      <p class="dialog__note">Defaults for triangles, materials and textures follow the Khronos glTF Asset Auditor&rsquo;s default commerce profile; the file-size default is 10 MiB.</p>
+      <div class="dialog__actions">
+        <button type="button" id="budgets-reset" class="btn">Reset to defaults</button>
+        <button type="button" id="budgets-close" class="btn btn--primary">Done</button>
+      </div>
+    </dialog>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -605,8 +605,9 @@ export class OptimizeSession<V> {
       const accepted = this.deps.exportAllowed(verification);
       const size = output.byteLength;
       record(accepted ? 'verified' : 'rejected', size, accepted ? null : 'The copy failed verification.', resized.size);
-      // A verified copy carrying a position or UV change the user asked for is offered even when it is not smaller; size-only runs keep the original.
-      const userChange = chosen !== undefined || uvEdits !== undefined;
+      // A verified copy carrying a change the user asked for (position, UV, or triangles of chosen parts) is offered even when it is not
+      // smaller; size-only runs keep the original.
+      const userChange = chosen !== undefined || uvEdits !== undefined || (simplify?.perMesh?.size ?? 0) > 0;
       if (accepted && (size < originalBytes || userChange) && (!best || size < best.result.output.byteLength)) {
         best = { result, attempt: k, expected, ...(chosen ? { chosen } : {}) };
         this.meter.set('best', size); // the kept copy counts against the same memory budget as everything else

@@ -173,7 +173,7 @@ export function renderOptimizeStrip(root: HTMLElement, model: StripModel, cb: Op
   // The main action is amber: Create before there is a usable copy, Download once there is one.
   const createIsMain = !actions.download.enabled;
   const why = (id: string, text: string | null) => (text ? el('span', { class: 'sr-only', id }, text) : null);
-  const describedBy = [actions.preview.enabled ? null : 'opt-preview-why', model.replaceNote ? 'opt-replace-note' : null].filter(Boolean).join(' ');
+  const describedBy = [actions.preview.enabled ? null : 'opt-preview-why', model.replaceNote ? 'opt-replace-note' : null, model.overrideNote ? 'opt-override-note' : null].filter(Boolean).join(' ');
   const preview = el('button', { type: 'button', class: `btn${createIsMain ? ' btn--primary' : ''}`, id: 'opt-preview', ...(actions.preview.enabled ? {} : { disabled: true, title: actions.preview.why ?? undefined }), ...(describedBy ? { 'aria-describedby': describedBy } : {}) }, actions.previewLabel);
   preview.addEventListener('click', () => cb.onPreview());
   const download = el('button', { type: 'button', class: `btn${createIsMain ? '' : ' btn--primary'}`, id: 'opt-download', ...(actions.download.enabled ? {} : { disabled: true, 'aria-describedby': 'opt-download-why', title: actions.download.why ?? undefined }) }, DOWNLOAD_LABEL);
@@ -182,6 +182,7 @@ export function renderOptimizeStrip(root: HTMLElement, model: StripModel, cb: Op
   const previewWhy = why('opt-preview-why', actions.preview.enabled ? null : actions.preview.why);
   if (previewWhy) buttons.append(previewWhy);
   if (model.replaceNote) buttons.append(el('span', { class: 'opt-note', id: 'opt-replace-note' }, model.replaceNote));
+  if (model.overrideNote) buttons.append(el('span', { class: 'opt-note opt-note--warn', id: 'opt-override-note', role: 'note' }, model.overrideNote));
   const editButton = el('button', { type: 'button', class: 'btn', id: 'opt-edit-detail', ...(actions.edit.enabled ? {} : { disabled: true, ...(actions.edit.why ? { 'aria-describedby': 'opt-edit-why', title: actions.edit.why } : {}) }) }, actions.edit.label);
   editButton.addEventListener('click', () => cb.onEditDetail?.());
   // Edit detail is a secondary action: it sits below the result, so Create, Download and the result stay visible in a

@@ -326,7 +326,7 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
       setOptions({ ...next, perMesh: ratios, ...(uv && uv.transforms.size > 0 ? { uv: uv.transforms } : {}) });
       const source = editSource;
       editSource = null;
-      startRun(source);
+      startRun(source, { pivot: !!pivot });
     },
     changed: (kind) => { const live = edit.isOpen() ? edit.source() : null; if (live) editSource = live; if (kind === 'structure') { render(); syncEditTab(); } else { dock.notePending(edit.pending()); dock.patch(edit.view()); pushUv(); pushPivot(); } notifyPreview(); },
     toast: deps.toast,
@@ -486,7 +486,36 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
       availability: availability(), resize, options, rows: p?.rows ?? [], state: session.getState(), variant: controller.getVariant(), copyKey, downloadStarted, estimate: estimate(), advancedOpen, ...(floorLoweredFrom !== undefined ? { floorLoweredFrom } : {}), inputs, errors, focus: null, rendering: deps.previewRendering?.() ?? true, viewMode: modeNow(),
       ...(options.uv && options.uv.size > 0 ? { uvTransforms: options.uv } : lastRunUv && lastRunUv.size > 0 ? { uvTransforms: lastRunUv } : {}), ...(copyRecord ? { carried: { uvMeshes: [...copyRecord.appliedOps.uvMatrices.keys()], placement: copyRecord.appliedOps.placement } } : {}), ...keyContext(), breakdown: p?.breakdown ?? null, copyBreakdown: breakdownOfCopy(), ghost: ghostFromMeasurements(a.status === 'done' ? a.measurements : null), originalHasVariants: p?.variants ?? false, verdicts: verdicts(), placementState: placementState(),
       ...(edit.isOpen() ? { edit: edit.view() } : {}),
+      overrideNote: overrideNote(),
     };
+  }
+
+  /**
+   * Shown next to "Optimize" while the copy is shown: what Budgets would redo of the values the user set by hand in the editor.
+   * UV mappings are never touched by Budgets; reduced parts can be reduced again by the triangle limit; the strip's placement choice
+   * replaces a pivot set in the editor. Null when nothing set by hand would change.
+   */
+  function overrideNote(): string | null {
+    const manual = copyRecord?.appliedOps.manual;
+    if (!manual || controller.getVariant() !== 'optimized' || edit.isOpen()) return null;
+    const shown = controller.shownSource();
+    if (!shown || shown.kind !== 'copy') return null;
+    const f = factsOf(shown);
+    const lines: string[] = [];
+    if (manual.meshes.size > 0) {
+      const tri = f.measurements?.metrics?.triangles;
+      const plan = planOf(f.fileSize, tri && tri.complete ? tri.rendered : null);
+      if (plan?.attempts.some((a) => a.steps.simplify)) {
+        const model = uvContext(shown)?.model;
+        const names = [...manual.meshes].map((m) => { const node = model?.nodesByMesh.get(m)?.[0]; return (node === undefined ? null : model?.nodes[node]?.name) ?? model?.meshes[m]?.name ?? `part ${m}`; });
+        lines.push(`The triangle limit in Budgets (${keyContext().budgets.maxTriangles.toLocaleString('en-US')}) will reduce triangles again, also on parts you reduced by hand (${names.slice(0, 4).join(', ')}${names.length > 4 ? ', …' : ''}).`);
+      }
+    }
+    if (manual.pivot && options.placement) {
+      const moved = anchorPlacement(f.measurements?.metrics?.bounds ?? null, options.placement.anchor, options.placement.move, options.placement.unitFactor);
+      if (moved && !(Math.abs(moved.factor - 1) <= 1e-6 && moved.offset.every((v) => Math.abs(v) <= 1e-6))) lines.push('The placement chosen in the strip will replace the pivot you set in the editor.');
+    }
+    return lines.length > 0 ? `Optimize applies Budgets to this copy. ${lines.join(' ')}` : null;
   }
 
   function render(): void {
@@ -544,7 +573,7 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
    * when it is shown: nothing that only the copy contains reaches the run (R17.3). The copy is the source when it is shown: the run keeps
    * what it contains and only does what is not in it yet (R17.6, R17.11).
    */
-  function startRun(from: ShownBytes | null): void {
+  function startRun(from: ShownBytes | null, editor: { pivot: boolean } | null = null): void {
     try {
       const s = controller.getState();
       const shown = from ?? controller.shownSource();
@@ -552,34 +581,39 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
       const src = factsOf(shown);
       const p = prepare(src);
       if (!p) return;
-      if (!stripActions(stripState()).preview.enabled) return;
+      if (editor ? session.running : !stripActions(stripState()).preview.enabled) return;
       const tri = src.measurements?.metrics?.triangles;
-      // Always planned from the live Budgets and the profile: the file-size target, the triangle limit and the largest texture
-      // side come from Budgets; the floor limits the size ladder; the Advanced overrides are explicit caps.
-      const plan = planOf(src.fileSize, tri && tri.complete ? tri.rendered : null);
-      if (!plan || plan.attempts.length === 0) { deps.toast(plan?.reason ?? 'There is nothing to change with the current settings.'); return; }
+      // "Create optimized copy" / "Optimize": planned from the live Budgets and the profile (file-size target, triangle limit, largest
+      // texture side; the floor limits the size ladder; the Advanced overrides are explicit caps). The editor's Apply applies ONLY the
+      // editor's changes (plus the lossless cleanup and the compression the copy already has): no Budgets step runs, so the copy is
+      // exactly what the preview showed. Budgets are applied later, when the user presses "Optimize".
+      const plan = editor ? null : planOf(src.fileSize, tri && tri.complete ? tri.rendered : null);
+      if (!editor && (!plan || plan.attempts.length === 0)) { deps.toast(plan?.reason ?? 'There is nothing to change with the current settings.'); return; }
       const bounds = src.measurements?.metrics?.bounds ?? null;
       const roots = defaultSceneRoots(p.json);
       const wanted = options.placement ? anchorPlacement(bounds, options.placement.anchor, options.placement.move, options.placement.unitFactor) : null;
-      if (options.placement && plan.attempts.some((a) => a.steps.placement) && (!wanted || !roots)) { deps.toast('The placement fix needs exact model bounds and a default scene, which this file does not give. Switch the placement fix off.'); return; }
+      if (options.placement && (editor ? editor.pivot : plan!.attempts.some((a) => a.steps.placement)) && (!wanted || !roots)) { deps.toast('The placement fix needs exact model bounds and a default scene, which this file does not give. Switch the placement fix off.'); return; }
       const intent: RunIntent = {
         perTexture: new Map(),
         ...(options.perMesh && options.perMesh.size > 0 ? { perMesh: options.perMesh } : {}),
         ...(options.uv && options.uv.size > 0 ? { uv: options.uv } : {}),
-        ...(options.placement ? { placement: options.placement } : {}),
-        compression: options.compression,
+        ...(options.placement && (!editor || editor.pivot) ? { placement: options.placement } : {}),
+        compression: editor ? (shown.kind === 'copy' && copyRecord ? copyRecord.appliedOps.compression : 'none') : options.compression,
       };
-      const request = runInputsFor(shown, copyRecord, intent, bounds);
+      const request = { ...runInputsFor(shown, copyRecord, intent, bounds), origin: editor ? 'editor' as const : 'optimize' as const };
+      const candidates = editor
+        ? [{ label: 'Your edits', maxSide: null, perTexture: new Map<number, number>(), steps: { cleanup: options.dedup || options.prune, encode: false, placement: request.placement !== null, simplify: request.perMesh.size > 0, compression: request.compression } }]
+        : plan!.attempts;
       const fix = request.placement;
       downloadStarted = false;
       pendingFocus = 'start';
-      const floor = resize.status === 'ok' ? plan.floor : 'keep';
+      const floor = editor ? 'keep' : resize.status === 'ok' ? plan!.floor : 'keep';
       // The profile's image types, without WebP when this browser cannot really produce it (the probe said so).
       const allowed = profileOfDestination(currentDestination()).allowedImageTypes.filter((t) => t !== 'image/webp' || (resize.status === 'ok' && resize.webp === true));
       runRequest = request;
       runVariant = request.source === 'copy' ? 'optimized' : 'original';
       runBaseline = request.source === 'copy' ? { bytes: request.bytes, fileBytes: request.bytes.byteLength, fileName: s.fileName, measurements: src.measurements } : null;
-      const started = session.start({ fileName: s.fileName, bytes: request.bytes, originalFileBytes: src.fileSize, dedup: options.dedup, prune: options.prune, rows: p.rows, perTexture: new Map(), imageBytes: p.imageBytes, estimates: p.estimates, encode: { json: p.json, allowed }, ...(fix && roots ? { placement: { factor: fix.factor, offset: fix.offset, roots, anchor: fix.anchor, move: fix.move } } : {}), simplify: { maxDeviationMm: options.maxDeviationMm ?? 1, budget: keyContext().budgets.maxTriangles, ...(request.perMesh.size > 0 ? { perMesh: request.perMesh } : {}), largestMeshTriangles: largestMeshTriangles(p.json) }, ...(request.uv.size > 0 && uvOps.length > 0 ? { uvEdits: uvOps } : {}), plan: { targetBytes: plan.targetBytes, candidates: plan.attempts, floor, originalMeetsAll: plan.originalMeetsAll } });
+      const started = session.start({ fileName: s.fileName, bytes: request.bytes, originalFileBytes: src.fileSize, dedup: options.dedup, prune: options.prune, rows: p.rows, perTexture: new Map(), imageBytes: p.imageBytes, estimates: p.estimates, encode: { json: p.json, allowed }, ...(fix && roots ? { placement: { factor: fix.factor, offset: fix.offset, roots, anchor: fix.anchor, move: fix.move } } : {}), simplify: { maxDeviationMm: options.maxDeviationMm ?? 1, budget: editor ? null : keyContext().budgets.maxTriangles, ...(request.perMesh.size > 0 ? { perMesh: request.perMesh } : {}), largestMeshTriangles: largestMeshTriangles(p.json) }, ...(request.uv.size > 0 && uvOps.length > 0 ? { uvEdits: uvOps } : {}), plan: { targetBytes: editor ? null : plan!.targetBytes, candidates, floor, originalMeetsAll: editor ? false : plan!.originalMeetsAll } });
       lastRunUv = options.uv;
       if (started.started) {
         // What the editor chose belongs to this run only: the copy now holds it (R17.12), so no later run sends it again.

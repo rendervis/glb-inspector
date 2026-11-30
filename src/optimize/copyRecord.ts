@@ -30,7 +30,10 @@ export interface AppliedOps {
   placement: AppliedPlacement | null;
   /** What the written copy declares. The plain bytes never carry it; a later run that should keep it asks for it again. */
   compression: CompressionChoice;
+  /** What the user set by hand in the editor and the copy still holds: the parts whose triangles were reduced, and the pivot. */
+  manual?: ManualEdits;
 }
+export interface ManualEdits { meshes: ReadonlySet<number>; pivot: boolean }
 export const EMPTY_APPLIED_OPS: AppliedOps = Object.freeze({ textureCaps: new Map(), meshRatios: new Map(), uvMatrices: new Map(), placement: null, compression: 'none' as CompressionChoice });
 
 /**
@@ -75,6 +78,8 @@ export interface RunRequest {
   compression: CompressionChoice;
   /** What the shown copy contains (empty for a run from the Original); `recordFromRun` composes on top of it. */
   base: AppliedOps;
+  /** 'editor': the run applies only the editor's changes (no Budgets step); they are then recorded as hand edits. */
+  origin?: 'editor' | 'optimize';
 }
 
 const EPS = 1e-6;
@@ -169,7 +174,12 @@ export function recordFromRun<V>(previous: CopyRecord | null, request: RunReques
     placement = { factor, offset, anchor: request.placement.anchor, move: request.placement.move };
   }
 
-  const appliedOps: AppliedOps = { textureCaps, meshRatios, uvMatrices, placement, compression: report.compression ?? 'none' };
+  // Hand edits: an editor run adds its reduced parts and its pivot; an Optimize run that moved the model replaces the hand pivot.
+  const before = base.manual ?? { meshes: new Set<number>(), pivot: false };
+  const meshes = new Set(before.meshes);
+  if (request.origin === 'editor') for (const mesh of request.perMesh.keys()) if (byMesh.has(mesh)) meshes.add(mesh);
+  const pivot = request.origin === 'editor' ? before.pivot || (!!request.placement && !!report.placement) : before.pivot && !(request.placement && report.placement);
+  const appliedOps: AppliedOps = { textureCaps, meshRatios, uvMatrices, placement, compression: report.compression ?? 'none', ...(meshes.size > 0 || pivot ? { manual: { meshes, pivot } } : {}) };
   return { bytes: output.bytes, fileBytes: output.fileBytes, verification: output.verification, appliedOps, sourceOfRun: request.source };
 }
 

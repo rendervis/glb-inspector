@@ -94,6 +94,8 @@ export interface StripModel {
   placementLine: string | null;
   /** R17.4: shown next to the button while the Original is shown and a copy exists. */
   replaceNote: string | null;
+  /** Shown next to "Optimize" when Budgets would redo values set by hand in the editor. */
+  overrideNote: string | null;
   /** The neutral Floor suggestion (never applied by itself); null unless the destination's floor rule fails and the anchor is not Wall or Ceiling. */
   floorHint: string | null;
   focus: FocusTarget | null;
@@ -118,6 +120,8 @@ export interface PlacementState {
 
 /** Everything the strip needs, as plain data. The controller gathers it; this module only reads it. */
 export interface StripState {
+  /** While the copy is shown: what "Optimize" (Budgets) would redo of the values set by hand in the editor; null = nothing. */
+  overrideNote?: string | null;
   availability: { ok: true } | { ok: false; reason: string };
   resize: { status: 'checking' } | { status: 'ok'; webp?: boolean } | { status: 'unavailable'; reason: string };
   options: StripOptions;
@@ -494,6 +498,7 @@ export function deriveStripModel(s: StripState): StripModel {
     placement: placementModel(s).model,
     placementLine: placementModel(s).line,
     replaceNote: s.variant === 'original' && result !== null ? REPLACE_NOTE : null,
+    overrideNote: s.variant === 'optimized' && result !== null ? s.overrideNote ?? null : null,
     floorHint: placementModel(s).floorHint,
     focus: s.focus,
   };

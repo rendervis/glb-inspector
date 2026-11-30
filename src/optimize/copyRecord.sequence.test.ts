@@ -334,6 +334,45 @@ describe('geometry slider on the copy works relative to the shown copy (preview 
   }, 240_000);
 });
 
+describe('the editor Apply applies only the edits; Budgets apply on "Optimize"', () => {
+  it('UV edit from the Original: the copy keeps texture size and triangles; Optimize then applies Budgets and keeps the UV once', async () => {
+    const t = await mount({ maxTriangles: 400, maxTextureDimension: 128 });
+    const ref = readGlb(t.original);
+    t.selection.set({ kind: 'node', node: 1, label: 'Top' });
+    await t.open();
+    t.type('uv-scale-u', 2);
+    const applied = await t.apply();
+    expect(applied.state?.status, `toasts: ${JSON.stringify(t.toast.mock.calls)}`).toBe('done');
+    const c1 = readGlb(t.copy()!);
+    expect(c1.textureSide, 'no Budgets texture limit in the editor Apply').toBe(ref.textureSide);
+    expect(c1.triangles, 'no Budgets triangle limit in the editor Apply').toBe(ref.triangles);
+    closeAll(c1.top.uv, ref.top.uv.map((v) => v * 2));
+    expect(t.start.mock.calls[applied.before]![0].plan!.candidates.map((c) => c.label)).toEqual(['Your edits']);
+    expect(label()).toBe('Optimize');
+    expect(stripText(), 'a UV edit is never redone by Budgets: no warning').not.toMatch(/Optimize applies Budgets/);
+
+    const optimized = await t.press('opt-preview');
+    expect(optimized.state?.status).toBe('done');
+    const c2 = readGlb(t.copy()!);
+    expect(c2.textureSide).toBe(128);
+    expect(c2.triangles).toBeLessThan(ref.triangles);
+    expect(same(t.original, t.originalBefore)).toBe(true);
+  }, 240_000);
+
+  it('a hand reduction is kept by Apply; before Optimize the strip warns that the triangle limit will reduce those parts again', async () => {
+    const t = await mount({ maxTriangles: 300, maxTextureDimension: 8192 }, 'wireframe');
+    await t.open();
+    const s = q<HTMLInputElement>('edit-ratio')!; s.value = '50'; s.dispatchEvent(new Event('input'));
+    expect((await t.apply()).state?.status).toBe('done');
+    const c1 = readGlb(t.copy()!);
+    expect(Math.abs(c1.triangles - 512), 'exactly the hand reduction, not the 300-triangle limit').toBeLessThanOrEqual(32);
+    expect(stripText()).toMatch(/Optimize applies Budgets to this copy\. The triangle limit in Budgets \(300\) will reduce triangles again, also on parts you reduced by hand/);
+    const optimized = await t.press('opt-preview');
+    expect(optimized.state?.status).toBe('done');
+    expect(readGlb(t.copy()!).triangles).toBeLessThan(c1.triangles);
+  }, 240_000);
+});
+
 describe('explicit edits work with cleanup switched off', () => {
   it('dedup, prune and texture encoding OFF: Reduce triangles 50 % -> Apply makes a verified copy (not "refused")', async () => {
     const t = await mount({ maxTextureDimension: 8192 }, 'wireframe');

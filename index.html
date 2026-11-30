@@ -6,7 +6,7 @@
     <!-- Browser-enforced privacy backstop: scripts and requests may only use this origin, data: and blob:. -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' data: blob: ws://localhost:* ws://127.0.0.1:*; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' data: blob: ws://localhost:* ws://127.0.0.1:*; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
     />
     <title>GLB Inspector</title>
   </head>
@@ -38,13 +38,21 @@
               <button type="button" class="menu__item" data-sample="lounge-chair.glb">Lounge chair<span>textured, with fabric variants and real joints</span></button>
               <button type="button" class="menu__item" data-sample="side-table.glb">Side table<span>clean, under the limits</span></button>
               <button type="button" class="menu__item" data-sample="side-table-dense.glb">Carved table<span>over the file-size and triangle budgets</span></button>
+              <button type="button" class="menu__item" data-sample="table-centimetres-lifted.glb">Table in centimetres<span>lifted and in the wrong units</span></button>
+              <button type="button" class="menu__item" data-sample="table-tiled-wood.glb">Table with a tiled wood texture<span>a repeating texture to adjust the UV mapping</span></button>
               <button type="button" class="menu__item" data-sample="optimize-demo.glb">Table to optimize<span>duplicate data, shared and large textures</span></button>
               <button type="button" class="menu__item" data-sample="defects-demo.glb">Chair with defects<span>missing UVs, a broken texture, an oversized texture</span></button>
             </div>
           </details>
           <button type="button" id="budgets-open" class="btn">Budgets</button>
           <button type="button" id="open-btn" class="btn">Open GLB</button>
-          <button type="button" id="export-btn" class="btn btn--primary" disabled title="Available when a file is open and its analysis has finished">Export report</button>
+          <details class="menu" id="export-menu">
+            <summary id="export-btn" class="btn btn--primary" aria-disabled="true" title="Available when a file is open and its analysis has finished">Export report</summary>
+            <div class="menu__panel menu__panel--compact">
+              <button type="button" class="menu__item" data-export="json">Report (JSON)</button>
+              <button type="button" class="menu__item" data-export="html">Report (HTML, printable)</button>
+            </div>
+          </details>
         </div>
         <input id="file-input" type="file" accept=".glb,model/gltf-binary" hidden />
       </header>
@@ -52,13 +60,13 @@
       <section id="summary" class="summary" aria-label="Inspection summary"></section>
 
       <div class="mobile-tabs" role="tablist" aria-label="Workspace sections">
-        <button type="button" role="tab" id="mtab-objects" data-mtab="objects" aria-selected="false">Objects</button>
-        <button type="button" role="tab" id="mtab-viewer" data-mtab="viewer" aria-selected="true">Viewer</button>
-        <button type="button" role="tab" id="mtab-inspector" data-mtab="inspector" aria-selected="false">Findings</button>
+        <button type="button" role="tab" id="mtab-objects" data-mtab="objects" aria-controls="panel-objects" aria-selected="false">Objects</button>
+        <button type="button" role="tab" id="mtab-viewer" data-mtab="viewer" aria-controls="viewer-pane" aria-selected="true">Viewer</button>
+        <button type="button" role="tab" id="mtab-inspector" data-mtab="inspector" aria-controls="inspector" aria-selected="false">Findings</button>
       </div>
 
       <main id="workspace" class="workspace" data-mobile-tab="viewer">
-        <aside id="panel-objects" class="panel panel--objects" aria-labelledby="objects-title">
+        <aside id="panel-objects" class="panel panel--objects" role="tabpanel" aria-labelledby="mtab-objects">
           <div class="panel__head">
             <h2 id="objects-title">Objects</h2>
             <span id="objects-count" class="panel__meta"></span>
@@ -67,7 +75,9 @@
           <div id="object-tree" class="tree" role="tree" aria-labelledby="objects-title"></div>
         </aside>
 
-        <section id="viewer-pane" class="viewer-pane" aria-label="3D viewer. Keys: 1 to 4 change the view, F frames the selection, Escape clears it." tabindex="0" aria-keyshortcuts="1 2 3 4 F Escape">
+        <section id="viewer-pane" class="viewer-pane" role="tabpanel" aria-label="3D viewer. Keys: 1 to 4 change the view, F frames the selection, Escape clears it." tabindex="0" aria-keyshortcuts="1 2 3 4 F Escape">
+        <!-- .viewer-stage holds the canvas and its overlays. The editor lives in the inspector's Edit tab (#panel-edit), not here. -->
+          <div class="viewer-stage">
           <div id="viewer-canvas" class="viewer-canvas"></div>
           <div id="bounds-labels" class="bounds-labels" aria-hidden="true"></div>
           <div id="dim-readout" class="dim-readout" aria-hidden="true"></div>
@@ -87,9 +97,10 @@
           </div>
           <div id="viewer-overlay" class="viewer-overlay" role="status"></div>
           <div id="drop-hint" class="drop-hint" hidden>Drop the GLB to inspect it</div>
+          </div>
         </section>
 
-        <aside id="inspector" class="panel panel--inspector" aria-label="Findings, materials and textures"></aside>
+        <aside id="inspector" class="panel panel--inspector" role="tabpanel" aria-labelledby="mtab-inspector"></aside>
       </main>
       <section id="optimize-strip" class="strip" aria-labelledby="strip-title">
         <div id="strip-body" class="strip__body"></div>
@@ -101,25 +112,35 @@
       <h2 id="budgets-title">Budgets</h2>
       <p class="dialog__lead">Measurements over these limits become warnings. Changes apply immediately and are saved in this browser.</p>
       <div class="dialog__field">
+        <label for="destination-select">Destination</label>
+        <select id="destination-select" autocomplete="off"></select>
+      </div>
+      <div class="dialog__field">
         <label for="threshold-input">File size limit (MiB)</label>
         <input id="threshold-input" type="number" inputmode="decimal" step="any" autocomplete="off" aria-describedby="threshold-error" />
+        <p id="threshold-origin" class="field-origin"></p>
         <p id="threshold-error" class="field-error"></p>
       </div>
       <div class="dialog__field">
         <label for="max-triangles-input">Triangle limit (drawn triangles)</label>
         <input id="max-triangles-input" type="number" inputmode="numeric" step="1" autocomplete="off" aria-describedby="max-triangles-error" />
+        <p id="max-triangles-origin" class="field-origin"></p>
         <p id="max-triangles-error" class="field-error"></p>
       </div>
       <div class="dialog__field">
         <label for="max-materials-input">Material limit</label>
         <input id="max-materials-input" type="number" inputmode="numeric" step="1" autocomplete="off" aria-describedby="max-materials-error" />
+        <p id="max-materials-origin" class="field-origin"></p>
         <p id="max-materials-error" class="field-error"></p>
       </div>
       <div class="dialog__field">
         <label for="max-texture-input">Texture limit (px, longest side)</label>
         <input id="max-texture-input" type="number" inputmode="numeric" step="1" autocomplete="off" aria-describedby="max-texture-error" />
+        <p id="max-texture-origin" class="field-origin"></p>
         <p id="max-texture-error" class="field-error"></p>
       </div>
+      <h3 class="dialog__rules-title">Rules for this destination</h3>
+      <ul id="destination-rules" class="rule-list"></ul>
       <p class="dialog__note">Defaults for triangles, materials and textures follow the Khronos glTF Asset Auditor&rsquo;s default commerce profile; the file-size default is 10 MiB.</p>
       <div class="dialog__actions">
         <button type="button" id="budgets-reset" class="btn">Reset to defaults</button>

@@ -4,8 +4,14 @@ import { targetKey } from '../analysis/targets';
 import type { CheckResult, Finding, Severity, Target, TextureMetric } from '../analysis/types';
 import type { AnalysisState, Inspection } from '../inspection';
 import { formatBytes } from '../sizeCheck';
+import { destinationResultFor, type ResultLabel, type ShownVersionLabel, type VerdictReason } from '../profiles/verdictResult';
+import { profileById } from '../profiles/data';
+import { objectInfoFor, wholeFileTotals, NOT_IN_VERSION } from '../objectInfo';
 import { clear, el } from './dom';
-import { buildCardModel, formatEvidence } from './issueActions';
+import { buildCardModel, formatEvidence, issueActions } from './issueActions';
+
+const RESULT_KEY: Record<ResultLabel, string> = { 'Meets the checked requirements': 'meets', 'Needs corrections': 'needs-corrections', 'Incomplete check': 'incomplete' };
+const RESULT_TONE: Record<ResultLabel, string> = { 'Meets the checked requirements': 'pass', 'Needs corrections': 'error', 'Incomplete check': 'info' };
 
 export interface InspectorContext {
   inspection: Inspection | null;
@@ -14,11 +20,26 @@ export interface InspectorContext {
   analysis: AnalysisState;
   /** False when no 3D preview exists (blocked, invalid or failed load): locating an object is then not possible. */
   previewAvailable: boolean;
-  /** True while the optimized copy is on screen: every panel here still describes the original file, and says so. */
-  showingCopy?: boolean;
+  /** "Showing data for: ..." line; set only when an optimized copy exists. */
+  contextLine?: string | null;
+  /** Which model the panels describe. */
+  shown?: 'original' | 'copy' | 'preview';
+  /** Label of the shown version; used for the destination result. A preview is never labelled verified or original. */
+  shownVersion?: ShownVersionLabel;
+  /** Full version text, e.g. "Work-in-progress preview (not verified)". */
+  versionLabel?: string;
+  /** Numbers measured on the working preview; null until measured. */
+  previewNumbers?: { triangles: number; materials: number; textures: number; issues?: number } | null;
+  /** True while the preview's numbers are not measured yet. */
+  numbersBeingMeasured?: boolean;
+  /** False for the preview: its issues are checked only when the verified copy is created. */
+  issuesChecked?: boolean;
 }
 
-export const ORIGINAL_CONTEXT_NOTE = 'Findings for the original file. The optimized copy is not described here; its measured results are in Reduce file size, and Export saves the original\u2019s report.';
+export const NUMBERS_BEING_MEASURED = 'Numbers are being measured\u2026';
+export const ISSUES_CHECKED_AT_COPY = 'Issues are checked when the copy is created.';
+export const NOT_MEASURED_FOR_PREVIEW = 'not measured for the preview';
+export const OBJECT_NOT_IN_VERSION = 'This object is not in this version.';
 
 export interface InspectorCallbacks {
   onSelect(target: Target, frame: boolean): void;
@@ -30,8 +51,8 @@ export interface InspectorCallbacks {
   onInspectNormals?(target: Target): void;
 }
 
-type Tab = 'issues' | 'materials' | 'textures';
-const TABS: Array<{ id: Tab; label: string }> = [{ id: 'issues', label: 'Issues' }, { id: 'materials', label: 'Materials' }, { id: 'textures', label: 'Textures' }];
+type Tab = 'issues' | 'materials' | 'textures' | 'edit';
+const TABS: Array<{ id: Exclude<Tab, 'edit'>; label: string }> = [{ id: 'issues', label: 'Issues' }, { id: 'materials', label: 'Materials' }, { id: 'textures', label: 'Textures' }];
 const SEVERITIES: Array<{ id: Severity; heading: string }> = [
   { id: 'error', heading: 'Errors' },
   { id: 'warning', heading: 'Warnings' },
@@ -44,13 +65,26 @@ export class InspectorView {
   private tab: Tab = 'issues';
   private readonly expanded = new Set<string>();
   private readonly openFolds = new Set<string>();
-  private readonly tabButtons = new Map<Tab, HTMLButtonElement>();
-  private readonly panels = new Map<Tab, HTMLElement>();
+  private readonly tabButtons = new Map<Exclude<Tab, 'edit'>, HTMLButtonElement>();
+  private readonly panels = new Map<Exclude<Tab, 'edit'>, HTMLElement>();
   private readonly progress: HTMLElement;
   private readonly callbacks: InspectorCallbacks;
+  private lastCtx: InspectorContext | null = null;
+  private filterKey: string | null = null;
+  /** False: while an object is selected the Issues tab lists only its issues. */
+  private showAllIssues = false;
+  /** The tab that was selected when the Edit tab opened; reselected when it closes. */
+  previousTab: Tab = 'issues';
+  private editButton: HTMLButtonElement | null = null;
+  private editPanel: HTMLElement | null = null;
+  private editOpener: HTMLElement | null = null;
+  private readonly list: HTMLElement;
+  private readonly root: HTMLElement;
+  private readonly disclaimer: HTMLElement;
 
   constructor(root: HTMLElement, callbacks: InspectorCallbacks) {
     this.callbacks = callbacks;
+    this.root = root;
     const list = el('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Inspector sections' });
     for (const t of TABS) {
       const button = el('button', { type: 'button', class: 'tab', role: 'tab', id: `tab-${t.id}`, 'aria-controls': `panel-${t.id}`, 'aria-selected': t.id === this.tab ? 'true' : 'false', tabindex: t.id === this.tab ? 0 : -1 });
@@ -59,12 +93,14 @@ export class InspectorView {
       list.append(button);
     }
     list.addEventListener('keydown', (event) => {
-      const index = TABS.findIndex((t) => t.id === this.tab);
-      const next = event.key === 'ArrowRight' ? index + 1 : event.key === 'ArrowLeft' ? index - 1 : event.key === 'Home' ? 0 : event.key === 'End' ? TABS.length - 1 : null;
+      const order = this.tabOrder();
+      const index = order.indexOf(this.tab);
+      const next = event.key === 'ArrowRight' ? index + 1 : event.key === 'ArrowLeft' ? index - 1 : event.key === 'Home' ? 0 : event.key === 'End' ? order.length - 1 : null;
       if (next === null) return;
       event.preventDefault();
-      this.activate(TABS[(next + TABS.length) % TABS.length]!.id, true);
+      this.activate(order[(next + order.length) % order.length]!, true);
     });
+    this.list = list;
     this.progress = el('div', { class: 'analysis', role: 'status' });
     root.append(list, this.progress);
     for (const t of TABS) {
@@ -73,7 +109,44 @@ export class InspectorView {
       this.panels.set(t.id, panel);
       root.append(panel);
     }
-    root.append(el('p', { class: 'disclaimer' }, 'Automated checks only. They do not show that a model looks correct, is AR-compatible or is ready for a catalog.'));
+    this.disclaimer = el('p', { class: 'disclaimer' }, 'Automated checks only. They do not show that a model looks correct, is AR-compatible or is ready for a catalog.');
+    root.append(this.disclaimer);
+  }
+
+  private tabOrder(): Tab[] {
+    const base: Tab[] = TABS.map((t) => t.id);
+    return this.editButton ? [...base, 'edit'] : base;
+  }
+
+  /** Opens or closes the Edit tab. Opening appends the tab and `#panel-edit` and selects it; closing removes both, reselects `previousTab` and refocuses the opener. */
+  setEditTab(open: boolean, content: () => HTMLElement, opener?: HTMLElement | null): void {
+    if (open) {
+      if (this.editButton) return;
+      this.previousTab = this.tab;
+      this.editOpener = opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+      const button = el('button', { type: 'button', class: 'tab', role: 'tab', id: 'tab-edit', 'aria-controls': 'panel-edit', 'aria-selected': 'false', tabindex: -1 }, 'Edit');
+      button.addEventListener('click', () => this.activate('edit'));
+      const panel = el('div', { class: 'tabpanel', role: 'tabpanel', id: 'panel-edit', 'aria-labelledby': 'tab-edit', tabindex: 0 });
+      panel.hidden = true;
+      panel.append(content());
+      this.editButton = button;
+      this.editPanel = panel;
+      this.list.append(button);
+      this.root.insertBefore(panel, this.disclaimer);
+      this.activate('edit');
+    } else {
+      if (!this.editButton) return;
+      this.editButton.remove();
+      this.editPanel?.remove();
+      this.editButton = null;
+      this.editPanel = null;
+      this.activate(this.previousTab);
+      const opener = this.editOpener;
+      this.editOpener = null;
+      // The opener may have been re-rendered while the tab was open: find its replacement by id.
+      const target = opener && !opener.isConnected && opener.id ? document.getElementById(opener.id) : opener;
+      if (target && target.isConnected) target.focus();
+    }
   }
 
   activate(tab: Tab, focus = false): void {
@@ -84,7 +157,12 @@ export class InspectorView {
       button.tabIndex = t.id === tab ? 0 : -1;
       this.panels.get(t.id)!.hidden = t.id !== tab;
     }
-    if (focus) this.tabButtons.get(tab)!.focus();
+    if (this.editButton && this.editPanel) {
+      this.editButton.setAttribute('aria-selected', String(tab === 'edit'));
+      this.editButton.tabIndex = tab === 'edit' ? 0 : -1;
+      this.editPanel.hidden = tab !== 'edit';
+    }
+    if (focus) (tab === 'edit' ? this.editButton : this.tabButtons.get(tab))?.focus();
   }
 
   /** Cheap update for analysis progress ticks: does not rebuild the lists, so scroll and open cards are kept. */
@@ -114,8 +192,11 @@ export class InspectorView {
   }
 
   update(ctx: InspectorContext): void {
+    this.lastCtx = ctx;
+    const selectionKey = ctx.selected ? targetKey(ctx.selected) : null;
+    if (selectionKey !== this.filterKey) { this.filterKey = selectionKey; this.showAllIssues = false; }
     const s = ctx.inspection?.summary;
-    const counts: Record<Tab, number | null> = {
+    const counts: Record<Exclude<Tab, 'edit'>, number | null> = {
       issues: s ? s.errors + s.warnings + s.review : null,
       materials: ctx.source ? ctx.source.materials.length : null,
       textures: ctx.source ? ctx.source.images.length : null,
@@ -125,7 +206,7 @@ export class InspectorView {
     this.renderIssues(this.panels.get('issues')!, ctx);
     this.renderMaterials(this.panels.get('materials')!, ctx);
     this.renderTextures(this.panels.get('textures')!, ctx);
-    if (ctx.showingCopy) for (const panel of this.panels.values()) panel.prepend(el('p', { class: 'note note--context', 'data-context': 'original' }, el('strong', {}, 'Original file. '), ORIGINAL_CONTEXT_NOTE));
+    if (ctx.contextLine) for (const panel of this.panels.values()) panel.prepend(el('p', { class: 'note note--context', 'data-context': ctx.shown ?? 'original' }, ctx.contextLine));
   }
 
   // ---- Issues -------------------------------------------------------------------------------------------------------------
@@ -136,7 +217,15 @@ export class InspectorView {
       panel.append(el('p', { class: 'empty' }, 'Findings appear here once a GLB is open.'));
       return;
     }
-    const withCheck = inspection.checks.flatMap((c) => c.findings.map((f) => ({ f, check: c })));
+    const scope = this.scopeSections(inspection, ctx);
+    panel.append(...scope.nodes);
+    if (inspection.verdict) {
+      panel.append(this.resultBlock(inspection, ctx));
+    }
+    const all = inspection.checks.flatMap((c) => c.findings.map((f) => ({ f, check: c })));
+    const filtering = scope.issueIds !== null && !this.showAllIssues;
+    const withCheck = filtering ? all.filter(({ f }) => scope.issueIds!.has(f.id)) : all;
+    if (filtering && withCheck.length === 0) panel.append(el('p', { class: 'note', 'data-note': 'no-object-issues' }, 'No issues target the selected object.'));
     const actionable = withCheck.filter(({ f }) => f.severity !== 'info');
     for (const sev of SEVERITIES) {
       const items = withCheck.filter(({ f }) => f.severity === sev.id);
@@ -145,7 +234,7 @@ export class InspectorView {
         el('h3', { class: 'group__title' }, sev.heading, el('span', { class: 'count' }, String(items.length))),
         ...items.map(({ f, check }) => this.card(f, check, ctx))));
     }
-    if (actionable.length === 0 && inspection.analysis === 'complete') {
+    if (filtering) { /* the whole-file notes below would describe the other objects */ } else if (actionable.length === 0 && inspection.analysis === 'complete') {
       panel.append(el('p', { class: 'note note--calm' }, `No errors, warnings or review items from the checks that ran. This does not show that the model looks right: ${inspection.summary.notChecked} check${inspection.summary.notChecked === 1 ? ' was' : 's were'} not performed (see Not checked below).`));
     } else if (actionable.length === 0 && inspection.analysis === 'pending') {
       panel.append(el('p', { class: 'note' }, 'No problems found so far. The analysis is still running.'));
@@ -166,6 +255,92 @@ export class InspectorView {
     const pending = inspection.checks.filter((c) => c.status === 'pending');
     if (pending.length > 0) panel.append(el('p', { class: 'note' }, `${pending.length} check${pending.length === 1 ? ' is' : 's are'} waiting for the analysis and ${pending.length === 1 ? 'is' : 'are'} not counted as passed.`));
     if (inspection.limitations.length > 0) panel.append(this.fold('limits', 'Limitations', el('ul', { class: 'check-list check-list--reasons' }, ...inspection.limitations.map((l) => el('li', {}, el('span', {}, l))))));
+  }
+
+  /** The version label, the "Selected object" section (only with a selection) and the separately labelled "Whole file" section. */
+  private scopeSections(inspection: Inspection, ctx: InspectorContext): { nodes: HTMLElement[]; issueIds: Set<string> | null } {
+    const rows = (...pairs: Array<[string, Node | string]>) => el('dl', { class: 'scope__rows' }, ...pairs.map(([k, v]) => el('div', {}, el('dt', {}, k), el('dd', {}, v))));
+    const count = (n: number | null) => (n === null ? 'not measured' : n.toLocaleString('en-US'));
+    const preview = ctx.shown === 'preview';
+    const nodes: HTMLElement[] = [];
+    const version = ctx.versionLabel ?? ctx.shownVersion;
+    if (version) nodes.push(el('p', { class: 'scope__version', 'data-version': ctx.shownVersion ?? ctx.shown ?? 'original' }, `Version: ${version}`));
+
+    let issueIds: Set<string> | null = null;
+    if (ctx.selected) {
+      const section = el('section', { class: 'scope scope--object', 'data-scope': 'object', 'aria-label': 'Selected object' }, el('h3', { class: 'scope__title' }, 'Selected object'));
+      if (preview) {
+        section.append(el('p', { class: 'scope__name' }, ctx.selected.label), el('p', { class: 'note', 'data-note': 'object-not-measured' }, ctx.numbersBeingMeasured ? NUMBERS_BEING_MEASURED : `Object numbers are ${NOT_MEASURED_FOR_PREVIEW}.`));
+      } else {
+        const { info, reason } = objectInfoFor(ctx.selected, ctx.source, inspection.metrics ?? null, inspection);
+        if (!info) {
+          section.append(el('p', { class: 'scope__name' }, ctx.selected.label), el('p', { class: 'note', 'data-note': 'object-reason' }, reason === NOT_IN_VERSION ? OBJECT_NOT_IN_VERSION : reason ?? OBJECT_NOT_IN_VERSION));
+        } else {
+          issueIds = new Set(info.issues);
+          const tris = info.triangles === null ? null : count(info.triangles) + (info.trianglesWithChildren !== null && info.trianglesWithChildren !== info.triangles ? ` (${count(info.trianglesWithChildren)} including children)` : '');
+          const textureText = (t: { name: string; width: number | null; height: number | null }) => (t.width && t.height ? `${t.name} (${t.width} \u00d7 ${t.height} px)` : `${t.name} (size unknown)`);
+          section.append(el('p', { class: 'scope__name' }, info.label), rows(
+            ...(tris === null ? [] : [['Triangles', tris] as [string, string]]),
+            ['Materials', info.materials.length ? info.materials.map((m) => m.name).join(', ') : 'none'],
+            ['Textures', info.textures.length ? info.textures.map(textureText).join('; ') : 'none'],
+            ['Issues', String(info.issueCount)]));
+          const toggle = el('button', { type: 'button', class: 'btn btn--small btn--outline', 'data-act': 'toggle-issue-filter', 'aria-pressed': String(this.showAllIssues) }, this.showAllIssues ? 'Show only this object\u2019s issues' : 'Show all issues');
+          toggle.addEventListener('click', () => { this.showAllIssues = !this.showAllIssues; if (this.lastCtx) this.update(this.lastCtx); });
+          section.append(toggle);
+        }
+      }
+      nodes.push(section);
+    }
+
+    const file = el('section', { class: 'scope scope--file', 'data-scope': 'file', 'aria-label': 'Whole file' }, el('h3', { class: 'scope__title' }, 'Whole file'));
+    if (preview) {
+      const n = ctx.previewNumbers;
+      file.append(n ? rows(['Triangles', count(n.triangles)], ['Materials', String(n.materials)], ['Textures', String(n.textures)], ...(n.issues === undefined ? [] : [['Issues', String(n.issues)] as [string, string]]))
+        : el('p', { class: 'note', 'data-note': 'preview-pending' }, ctx.numbersBeingMeasured ? NUMBERS_BEING_MEASURED : `Numbers are ${NOT_MEASURED_FOR_PREVIEW}.`));
+      if (ctx.issuesChecked === false) file.append(el('p', { class: 'note', 'data-note': 'issues-unchecked' }, ISSUES_CHECKED_AT_COPY));
+    } else {
+      const t = wholeFileTotals(inspection.metrics ?? null, inspection);
+      file.append(rows(['Triangles', count(t.triangles)], ['Materials', String(t.materials)], ['Textures', String(t.textures)],
+        ['Issues', `${t.issues.errors} errors, ${t.issues.warnings} warnings, ${t.issues.review} to review`]));
+    }
+    nodes.push(file);
+    return { nodes, issueIds };
+  }
+
+  /** The destination result: label, destination, shown version, reasons (a control when an object can be framed) and the scope note. */
+  private resultBlock(inspection: Inspection, ctx: InspectorContext): HTMLElement {
+    const v = inspection.verdict!;
+    const shown: ShownVersionLabel = ctx.shownVersion ?? (ctx.shown === 'copy' ? 'Verified copy' : ctx.shown === 'preview' ? 'Work-in-progress preview' : 'Original');
+    const result = destinationResultFor(v, profileById(v.profile).label, shown, inspection.validator);
+    const findings = inspection.checks.flatMap((c) => c.findings);
+    const items = result.reasons.map((reason) => this.reasonItem(reason, findings.find((f) => reason.ruleId !== undefined && f.id === `destination:${reason.ruleId}`), ctx));
+    return el('div', { class: `verdict verdict--${RESULT_KEY[result.label]}`, 'data-verdict': v.status, 'data-result': RESULT_KEY[result.label] },
+      el('p', { class: 'verdict__line' }, el('span', { class: `badge badge--${RESULT_TONE[result.label]}` }, result.label)),
+      el('p', { class: 'verdict__dest' }, `Destination: ${result.destinationLabel} \u00b7 ${result.shownVersion}`),
+      items.length > 0 ? el('ul', { class: 'verdict__reasons' }, ...items) : null,
+      el('p', { class: 'note verdict__note' }, result.sourceNote));
+  }
+
+  private reasonItem(reason: VerdictReason, f: Finding | undefined, ctx: InspectorContext): HTMLElement {
+    const li = el('li', { class: `verdict__reason${reason.advisory ? ' verdict__reason--advice' : ''}`, 'data-advisory': String(reason.advisory) });
+    const locate = f ? issueActions(f).find((a) => a.kind === 'locate') : undefined;
+    const target = reason.target ?? (locate && locate.kind === 'locate' ? locate.target : undefined);
+    if (!f || !target) { li.append(reason.text); return li; }
+    const b = el('button', { type: 'button', class: 'verdict__reason-btn', 'data-reason-for': f.id, disabled: !ctx.previewAvailable }, reason.text);
+    b.title = ctx.previewAvailable ? 'Select and frame the affected object' : 'No 3D preview is available for this file';
+    b.addEventListener('click', () => {
+      this.expanded.add(f.id);
+      const card = b.closest('.tabpanel')?.querySelector(`[data-finding-id="${f.id}"]`) as HTMLElement | null;
+      if (card) {
+        card.classList.add('finding--open');
+        card.querySelector('.finding__body')?.removeAttribute('hidden');
+        card.querySelector('[data-act="details"]')?.setAttribute('aria-expanded', 'true');
+        card.scrollIntoView?.({ block: 'nearest' });
+      }
+      this.callbacks.onSelect(target, true);
+    });
+    li.append(b);
+    return li;
   }
 
   private fold(id: string, title: string, body: Node): HTMLElement {

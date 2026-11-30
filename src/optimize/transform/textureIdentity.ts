@@ -2,7 +2,8 @@
 // `textures[].source` and writes new texture entries keyed by image and sampler. A texture's own `name` and `extras` are
 // therefore dropped by every rewrite. This module carries them over: they are recorded per material texture slot from the
 // INPUT, and written back to the texture entry each slot points at in the OUTPUT. Materials are matched by a temporary
-// marker in their extras, which is removed again, so the output's material extras are exactly the input's.
+// marker in their extras, which is removed again, so the output's material extras are exactly the input's. The marker key is
+// chosen per file so it never equals a key the file already uses, and only materials this run marked are restored.
 // If two textures with different names or extras end up as one entry in the output, they cannot both be kept: that is
 // reported, never resolved by picking one.
 import type { Document } from '@gltf-transform/core';
@@ -47,37 +48,49 @@ export function recordTextureIdentities(input: Json): TextureIdentities {
   return out;
 }
 
-/** Marks each material of the document with its input index (glTF-Transform keeps materials in input order). */
-export function markMaterials(doc: Document, identities: TextureIdentities): void {
+/**
+ * A marker key no material of the input already has in its extras: `MARKER`, or `MARKER_1`, `MARKER_2`, ... glTF-Transform
+ * copies material extras from the input and adds none, so a key unused in the input is unused in the output too.
+ */
+export function markerKeyFor(input: Json): string {
+  const used = new Set<string>();
+  for (const m of list(input.materials)) if (isRecord(m) && isRecord(m.extras)) for (const k of Object.keys(m.extras)) used.add(k);
+  if (!used.has(MARKER)) return MARKER;
+  for (let n = 1; ; n++) if (!used.has(`${MARKER}_${n}`)) return `${MARKER}_${n}`;
+}
+
+/** Marks each material that has recorded identities with its input index (glTF-Transform keeps materials in input order). */
+export function markMaterials(doc: Document, identities: TextureIdentities, key: string = MARKER): void {
   if (identities.size === 0) return;
   doc.getRoot().listMaterials().forEach((material, i) => {
     if (!identities.has(i)) return;
-    material.setExtras({ ...(material.getExtras() as Json), [MARKER]: i });
+    material.setExtras({ ...(material.getExtras() as Json), [key]: i });
   });
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /**
- * Removes the markers from the output JSON (restoring each material's extras exactly) and writes every recorded name and
- * extras back onto the texture entry its slot points at. Mutates `output`. Returns a problem when two different identities
- * would have to share one texture entry.
+ * Removes this run's markers (`key`) from the output JSON, restoring each marked material's extras exactly, and writes every
+ * recorded name and extras back onto the texture entry its slot points at. Materials without `key` are not touched. Mutates
+ * `output`. Returns a problem when a marker does not name a marked material, or when two different identities would have to
+ * share one texture entry.
  */
-export function restoreTextureIdentities(output: Json, input: Json, identities: TextureIdentities): { ok: true } | { ok: false; message: string } {
+export function restoreTextureIdentities(output: Json, input: Json, identities: TextureIdentities, key: string = MARKER): { ok: true } | { ok: false; message: string } {
   const materials = list(output.materials);
   const inputMaterials = list(input.materials);
   const textures = list(output.textures);
   const assigned = new Map<number, Identity>();
   for (const material of materials) {
-    if (!isRecord(material) || !isRecord(material.extras) || !(MARKER in material.extras)) continue;
-    const m = index((material.extras as Json)[MARKER]);
-    const { [MARKER]: _marker, ...rest } = material.extras as Json;
-    void _marker;
+    if (!isRecord(material) || !isRecord(material.extras) || !Object.prototype.hasOwnProperty.call(material.extras, key)) continue;
+    const m = index((material.extras as Json)[key]);
+    if (m === null || !identities.has(m) || !isRecord(inputMaterials[m])) {
+      return { ok: false, message: 'The optimizer found an internal marker mismatch while restoring texture names, so it could not tell which material is which. Nothing was written.' };
+    }
     // restore the extras exactly as the input had them (absent stays absent)
-    const original = isRecord(inputMaterials[m ?? -1]) ? (inputMaterials[m!] as Json).extras : undefined;
-    if (original === undefined && Object.keys(rest).length === 0) delete material.extras;
-    else material.extras = original !== undefined ? structuredClone(original) : rest;
-    if (m === null) continue;
+    const original = (inputMaterials[m] as Json).extras;
+    if (original === undefined) delete material.extras;
+    else material.extras = structuredClone(original);
     for (const [slot, t] of slots(material)) {
       const id = identities.get(m)?.get(slot);
       if (!id) continue;

@@ -5,7 +5,7 @@ import { optimizeGlb, scanGlb } from './index';
 import { fixture, sha256 } from './testKit';
 
 const ORDER = ['textureResize', 'dedup', 'prune'];
-const kinds = ['draco', 'nested-unknown-extension', 'webp-image', 'external-uri', 'required-unknown', 'instancing'] as const;
+const kinds = ['draco', 'nested-unknown-extension', 'avif-image', 'external-uri', 'required-unknown', 'instancing'] as const;
 
 describe('Transform_Module properties', () => {
   it('only allow-listed steps run, in the fixed order, for any selection', async () => {

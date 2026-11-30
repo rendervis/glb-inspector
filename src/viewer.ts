@@ -21,6 +21,7 @@ import { DimensionOverlay } from './viewport/dimensionOverlay';
 import type { DimensionMode } from './viewport/dimensions';
 import { DiagnosticViews, type ViewMode } from './viewport/diagnosticViews';
 import { SelectionOverlay } from './viewport/selectionOverlay';
+import { createOriginMarker, type OriginMarker } from './viewport/originMarker';
 
 export interface ViewerHooks {
   onContextLost?(): void;
@@ -58,6 +59,7 @@ export class Viewer implements ModelDisplay {
   private readonly projectScratch = new Vector3();
   private home = { position: new Vector3(0, 0.6, 2.4), target: new Vector3(0, 0.3, 0) };
   private disposed = false;
+  private originMarker: OriginMarker | null = null;
   private lost = false;
 
   /** Returns null when WebGL is unavailable, so the checks can still run without a preview. */
@@ -118,6 +120,16 @@ export class Viewer implements ModelDisplay {
   debugModelCount(): number {
     return this.scene.children.filter((c) => !(c as { isLight?: boolean }).isLight).length;
   }
+  /** Read-only: whether the origin marker is in the scene now. */
+  debugOriginMarker(): boolean {
+    return !!this.originMarker && this.originMarker.object.parent !== null;
+  }
+  /** Read-only: world-space box [minX, minY, minZ, maxX, maxY, maxZ] of the displayed model, or null when empty. */
+  debugModelBox(): number[] | null {
+    const box = new Box3();
+    for (const c of this.scene.children) if (!(c as { isLight?: boolean }).isLight) box.expandByObject(c);
+    return box.isEmpty() ? null : [...box.min.toArray(), ...box.max.toArray()];
+  }
   debugCamera(): { position: number[]; target: number[]; zoom: number; fov: number } {
     return { position: this.camera.position.toArray(), target: this.controls.target.toArray(), zoom: this.camera.zoom, fov: this.camera.fov };
   }
@@ -134,6 +146,19 @@ export class Viewer implements ModelDisplay {
     this.renderer.render(this.scene, this.camera);
     this.renderer.render(this.overlayScene, this.camera);
   };
+  /** Renders once and reads the canvas as a PNG data URL; null when nothing is drawn (context lost or disposed). */
+  capture(): string | null {
+    if (this.disposed || this.lost) return null;
+    try {
+      this.renderer.clear();
+      this.renderer.render(this.scene, this.camera);
+      this.renderer.render(this.overlayScene, this.camera);
+      const url = this.renderer.domElement.toDataURL('image/png');
+      return url.startsWith('data:image/png;base64,') ? url : null;
+    } catch {
+      return null;
+    }
+  }
   private readonly onContextLost = (event: Event): void => {
     event.preventDefault(); // without this the browser never restores the context
     if (this.disposed) return;
@@ -200,12 +225,29 @@ export class Viewer implements ModelDisplay {
     this.selectionBounds = null;
   }
 
+  /** Shows or hides the origin marker (axes and a dot at the world origin) while an anchor or a move is pending. */
+  setOriginMarker(on: boolean): void {
+    if (this.disposed) return;
+    if (!on) { this.originMarker?.hide(); return; }
+    this.originMarker ??= createOriginMarker();
+    this.originMarker.show(this.overlayScene);
+  }
   get hasHighlight(): boolean {
     return this.selectionBounds !== null;
   }
 
   frameSelection(): void {
     if (this.selectionBounds) this.frameBox(this.selectionBounds, true, false);
+  }
+
+  /** Frames the model and the world origin together, keeping the viewing direction (after an anchor, a move or a placed copy). */
+  frameModelWithOrigin(): void {
+    if (this.disposed) return;
+    const box = new Box3();
+    for (const c of this.scene.children) if (!(c as { isLight?: boolean }).isLight) box.expandByObject(c);
+    if (box.isEmpty()) return;
+    box.expandByPoint(new Vector3(0, 0, 0));
+    this.frameBox(box, true, false);
   }
 
   /** Return to the view that frames the whole model. */
@@ -219,6 +261,7 @@ export class Viewer implements ModelDisplay {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.originMarker?.dispose();
     this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLost);
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.onContextRestored);
     this.renderer.setAnimationLoop(null);
@@ -269,7 +312,9 @@ export class Viewer implements ModelDisplay {
     const radius = Math.max(sphere.radius, 1e-6);
     const vFov = (this.camera.fov * Math.PI) / 180;
     const hFov = 2 * Math.atan(Math.tan(vFov / 2) * Math.max(this.camera.aspect, 0.1));
-    const distance = (radius / Math.sin(Math.min(vFov, hFov) / 2)) * 1.3;
+    // A narrow viewer gets a wider margin: perspective makes the near parts of the model wider than its bounding sphere.
+    const margin = this.camera.aspect < 0.8 ? 1.55 : 1.3;
+    const distance = (radius / Math.sin(Math.min(vFov, hFov) / 2)) * margin;
     const direction = keepDirection ? this.camera.position.clone().sub(this.controls.target).normalize() : VIEW_DIRECTION.clone();
 
     if (asHome) {

@@ -10,19 +10,24 @@ import { runKhronosValidator } from './analysis/validatorAdapter';
 import type { InspectorState } from './controller';
 import { NOT_IMPLEMENTED, buildInspection, type AnalysisState } from './inspection';
 import { REPORT_DISCLAIMER, REPORT_SCHEMA, buildReport, reportFileName, serializeReport } from './report';
-import { DEFAULT_BUDGETS } from './settings';
+import { DEFAULT_BUDGETS, type Destination } from './settings';
+import { destinationForInspection } from './inspectionContext';
+import { REPORT_SCHEMA_VERSION, reportResultFor, type ReportCopy } from './report';
+import { reportHtml, escapeHtml } from './reportHtml';
+import { destinationLabel } from './profiles/destination';
+import { destinationResultFor } from './profiles/verdictResult';
 import { parsedOf } from './testUtils';
 import { APP_VERSION } from './version';
 
 const decodeImage = async (bytes: Uint8Array) => { const { width, height } = decodePng(bytes); return { width, height }; };
 
-async function inspectionOf(glb: Uint8Array, analysisKind: 'done' | 'running' = 'done') {
+async function inspectionOf(glb: Uint8Array, analysisKind: 'done' | 'running' = 'done', destination?: Destination) {
   const buffer = toArrayBuffer(glb);
   const scene = new Group();
   const state: InspectorState = { status: 'ready', fileName: 'chair.glb', fileSize: buffer.byteLength, scene, model: parsedOf(scene), buffer };
   const measurements = await measureGlb(buffer, { decodeImage, validate: runKhronosValidator });
   const analysis: AnalysisState = analysisKind === 'done' ? { status: 'done', measurements } : { status: 'running', stage: 'Geometry', fraction: 0.4 };
-  return buildInspection({ state, analysis, budgets: DEFAULT_BUDGETS, source: sourceModelFor(buffer) })!;
+  return buildInspection({ state, analysis, budgets: DEFAULT_BUDGETS, source: sourceModelFor(buffer), ...(destinationForInspection(destination ?? { id: 'custom' }) ? { destination: destinationForInspection(destination!)! } : {}) })!;
 }
 
 const at = '2026-11-12T10:00:00.000Z';
@@ -31,7 +36,7 @@ describe('inspection report', () => {
   it('contains real findings, metrics, settings, coverage and limitations', async () => {
     const inspection = await inspectionOf(buildDefectsDemoGlb());
     const r = buildReport({ inspection, budgets: { ...DEFAULT_BUDGETS, maxTriangles: 50_000 }, generatedAt: at });
-    expect(r).toMatchObject({ schema: REPORT_SCHEMA, schemaVersion: 1, generatedAt: at, file: { name: 'chair.glb' }, analysis: 'complete' });
+    expect(r).toMatchObject({ schema: REPORT_SCHEMA, schemaVersion: REPORT_SCHEMA_VERSION, generatedAt: at, file: { name: 'chair.glb' }, analysis: 'complete' });
     expect(r.tool).toMatchObject({ name: 'GLB Inspector', version: APP_VERSION });
     expect(r.tool.khronosValidatorVersion).toBeTruthy();
     expect(r.settings.budgets.maxTriangles).toBe(50_000);
@@ -77,6 +82,41 @@ describe('inspection report', () => {
     expect(text).not.toMatch(/AR[- ]ready|certified|approved for/i);
   });
 
+  it('bumps the schema version and keeps a plain Custom report free of destination, verdict and copy', async () => {
+    expect(REPORT_SCHEMA_VERSION).toBe(3);
+    const r = buildReport({ inspection: await inspectionOf(buildCleanTexturedGlb()), budgets: DEFAULT_BUDGETS, generatedAt: at, destination: { id: 'custom' } });
+    expect(r).not.toHaveProperty('destination');
+    expect(r).not.toHaveProperty('verdict');
+    expect(r).not.toHaveProperty('result');
+    expect(r).not.toHaveProperty('copy');
+  });
+
+  it('records the destination rules with their sources and the verdict for Amazon', async () => {
+    const destination: Destination = { id: 'amazon' };
+    const inspection = await inspectionOf(buildCleanTexturedGlb(), 'done', destination);
+    const r = buildReport({ inspection, budgets: DEFAULT_BUDGETS, generatedAt: at, destination });
+    expect(r.destination).toMatchObject({ id: 'amazon', label: expect.stringMatching(/amazon/i) });
+    expect(r.destination!.rules.length).toBeGreaterThan(0);
+    expect(r.destination!.rules.some((x) => typeof x.source === 'object' && x.source.url.startsWith('https://') && x.source.title && x.source.read)).toBe(true);
+    expect(r.destination!.rulesRead).toBe(inspection.verdict!.rulesRead);
+    expect(r.verdict).toBe(inspection.verdict!.status);
+    expect(r.result).toMatchObject({ status: inspection.verdict!.status, label: expect.stringMatching(/^(Meets the checked requirements|Needs corrections|Incomplete check)$/) });
+    expect(JSON.parse(serializeReport(r)).destination.id).toBe('amazon');
+  });
+
+  it('names the profile a Custom destination is based on', async () => {
+    const destination: Destination = { id: 'custom', basedOn: 'amazon' };
+    const r = buildReport({ inspection: await inspectionOf(buildCleanTexturedGlb(), 'done', destination), budgets: DEFAULT_BUDGETS, generatedAt: at, destination });
+    expect(r.destination).toMatchObject({ id: 'custom', basedOn: 'amazon' });
+  });
+
+  it('includes the verified copy with its proof and changes', async () => {
+    const copy: ReportCopy = { fileName: 'chair.optimized.glb', bytes: 900, originalBytes: 1200, verdict: 'accepted', proof: [{ id: 'parts', status: 'unchanged' as never }, { id: 'validator', status: 'not-applicable' }], changes: ['Resized 1 image.'] };
+    const r = buildReport({ inspection: await inspectionOf(buildCleanTexturedGlb()), budgets: DEFAULT_BUDGETS, generatedAt: at, copy });
+    expect(r.copy).toEqual(copy);
+    expect(JSON.parse(serializeReport(r)).copy.changes).toEqual(['Resized 1 image.']);
+  });
+
   it('names the file safely', () => {
     expect(reportFileName('lounge-chair.glb')).toBe('lounge-chair.inspection.json');
     expect(reportFileName('a/b\\c:d?.GLB')).toBe('a_b_c_d_.inspection.json');
@@ -85,5 +125,27 @@ describe('inspection report', () => {
 
   it('the app version matches package.json', () => {
     expect(APP_VERSION).toBe(pkg.version);
+  });
+
+  it('parity: the screen result and both reports show the same label and reasons, for the original and the copy', async () => {
+    const destination: Destination = { id: 'amazon' };
+    for (const make of [buildCleanTexturedGlb, buildDefectsDemoGlb]) {
+      const inspection = await inspectionOf(make(), 'done', destination);
+      const v = inspection.verdict!;
+      const screen = destinationResultFor(v, destinationLabel(destination), 'Original', inspection.validator);
+      const copy: ReportCopy = { fileName: 'c.glb', bytes: 1, originalBytes: 2, verdict: v.status, result: reportResultFor(v, destinationLabel(destination), 'Verified copy', inspection.validator), proof: [], changes: [] };
+      const report = buildReport({ inspection, budgets: DEFAULT_BUDGETS, generatedAt: at, destination, copy });
+      const reasons = screen.reasons.map((x) => x.text);
+      expect(report.result!.label).toBe(screen.label);
+      expect(report.result!.reasons).toEqual(reasons);
+      expect(report.result!.scopeNote).toBe(screen.sourceNote);
+      expect(report.copy!.result!.label).toBe(screen.label);
+      expect(report.copy!.result!.reasons).toEqual(reasons);
+      expect(JSON.parse(serializeReport(report)).result.reasons).toEqual(reasons);
+      const html = reportHtml(report);
+      expect(html).toContain(escapeHtml(screen.label));
+      for (const text of reasons) expect(html.split(escapeHtml(text)).length - 1).toBeGreaterThanOrEqual(2);
+      expect(html).not.toContain('final decision');
+    }
   });
 });

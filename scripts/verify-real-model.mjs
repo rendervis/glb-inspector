@@ -35,7 +35,20 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 15 * 60 * 1000, body: asy
   const stat = async (k) => Number(await text(`[data-stat="${k}"] .chip-stat__value`));
   const setView = async (w, h) => { await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false }); await sleep(500); };
   const waitResize = () => until(async () => (await evalJs('window.__optimizeDebug.resize()')) !== 'checking', 'resize self-test', 15000);
+  const setField = (id, v) => evalJs(`(() => { const i = document.getElementById('${id}'); i.value = '${v}'; i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  // The file-size target, the triangle limit and the largest texture side come from the Budgets dialog (no checkbox, max field or Resize dropdown any more).
+  const setBudgets = async ({ mib, side, triangles }) => {
+    await click('#budgets-open');
+    await sleep(200);
+    if (mib !== undefined) await setField('threshold-input', mib);
+    if (triangles !== undefined) await setField('max-triangles-input', triangles);
+    if (side !== undefined) await setField('max-texture-input', side);
+    await click('#budgets-close');
+    await sleep(300);
+  };
   const setSelect = (id, v) => evalJs(`(() => { const s = document.getElementById('${id}'); s.value = '${v}'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  // Texture re-encoding is on by default and changes every size and format; these checks cover cleanup and resizing, so it is switched off (the e2e script covers re-encoding).
+  const encodeOff = () => evalJs(`(() => { const c = document.getElementById('opt-encode'); if (!c || !c.checked) return false; c.checked = false; c.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
   const rectOf = () => evalJs(`(() => { const r = document.getElementById('viewer-canvas').getBoundingClientRect(); return [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)]; })()`);
   const downloaded = async () => {
     const d = await evalJs(`(async () => { const d = window.__downloads.at(-1); if (!d) return null; const b = new Uint8Array(await window.__blobs.get(d.href).arrayBuffer()); let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000)); return { name: d.name, b64: btoa(s) }; })()`);
@@ -46,8 +59,14 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 15 * 60 * 1000, body: asy
   // the app's own format (src/sizeCheck.ts formatBytes): B, KiB with one decimal, MiB with two
   const fmtKiB = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KiB` : `${(n / 1048576).toFixed(2)} MiB`);
 
-  await send('Page.navigate', { url: `${BASE}/?debug=1` });
-  await until(async () => (await evalJs('document.readyState')) === 'complete' && (await evalJs('!!window.__optimizeDebug && !!window.__viewerDebug')), 'page ready');
+  const navigate = async () => {
+    await send('Page.navigate', { url: `${BASE}/?debug=1` });
+    await until(async () => (await evalJs('document.readyState')) === 'complete' && (await evalJs('!!window.__optimizeDebug && !!window.__viewerDebug')), 'page ready');
+  };
+  await navigate();
+  // Budgets and the destination persist in localStorage (glb-inspector.*): reset them so the run starts from the defaults.
+  await evalJs('localStorage.clear()');
+  await navigate();
   await setView(1440, 900);
 
   // ---- open -> inspect --------------------------------------------------------------------------------------------------------
@@ -76,15 +95,22 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 15 * 60 * 1000, body: asy
   await evalJs("document.getElementById('clear-selection-btn')?.click()");
 
   // ---- create (automatic cleanup, textures kept) -----------------------------------------------------------------------------
+  // Cleanup-only intent: budgets high enough that the real model meets them (no cap, no simplification), and no resizing allowed.
+  await setBudgets({ mib: 100000, triangles: 100000000, side: 2048 });
+  // The floor select and the re-encoding switch live in Advanced (collapsed by default, so not in the DOM until it is opened).
+  if ((await evalJs(`document.getElementById('opt-advanced').getAttribute('aria-expanded')`)) !== 'true') { await click('#opt-advanced'); await sleep(300); }
+  await waitResize();
+  await setSelect('opt-budget-floor', 'keep');
+  await encodeOff();
   const cam0 = await camera();
   const px0 = await modelPixels('real-03-original');
   await click('#opt-preview');
   await until(async () => !['running', 'idle'].includes(await optState()), 'optimize finished', 150000);
   const cleanupOnly = { state: await optState(), status: await text('#opt-status'), reasons: await text('#opt-reasons') };
   console.log(`cleanup only (textures kept): ${JSON.stringify(cleanupOnly)}`);
-  check('Create (cleanup only): on a file with no ghost or duplicate data it says "No changes made" with the reason, writes nothing and offers no download', cleanupOnly.state === 'done' || (cleanupOnly.state === 'unchanged' && /^No changes made/.test(cleanupOnly.status) && /Nothing unused or duplicated/.test(cleanupOnly.reasons) && (await disabled('#opt-download'))), JSON.stringify(cleanupOnly));
+  check('Create (cleanup only): on a file with no ghost or duplicate data it says "No changes made" with the reason, writes nothing and offers no download', cleanupOnly.state === 'done' || (cleanupOnly.state === 'unchanged' && /^(No changes made|Original already meets the target)/.test(cleanupOnly.status) && /Nothing unused or duplicated|Cleanup found nothing/.test(cleanupOnly.reasons) && (await disabled('#opt-download'))), JSON.stringify(cleanupOnly));
   // Its textures are at most 1024 px, so a real reduction needs 512 px (2048 px would change no texture).
-  await setSelect('opt-resize', '512');
+  await setBudgets({ side: 512 }); // old Resize dropdown at 512 px: the Budgets largest texture side
   await sleep(300);
   await click('#opt-preview');
   await until(async () => !['running', 'idle'].includes(await optState()), 'optimize finished', 240000);
@@ -131,14 +157,14 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 15 * 60 * 1000, body: asy
   await chooseFile(modelPath);
   await loaded();
   await waitResize();
-  await setSelect('opt-resize', '512');
+  await setBudgets({ side: 512 });
   await sleep(300);
   await click('#opt-preview');
   await waitOpt('done', 240000);
   await sleep(500);
   for (const [w, h] of [[1440, 900], [1024, 600], [390, 844]]) {
     await setView(w, h);
-    if (w < 900) await click('#mtab-viewer');
+    if (w <= 1024) await click('#mtab-viewer');
     await sleep(600);
     await evalJs("document.getElementById('strip-body').scrollTop = 0; window.scrollTo(0, 0)");
     const probe = await evalJs(`(() => {
@@ -163,7 +189,7 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 15 * 60 * 1000, body: asy
     const reach = await evalJs(`(() => { const b = document.getElementById('opt-download'); b.scrollIntoView({ block: 'center' }); const r = b.getBoundingClientRect(); const ok = r.width > 0 && r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight; window.scrollTo(0, 0); return ok; })()`);
     check(`Layout ${w}x${h}: the Download button can be scrolled into view and is fully inside the window`, reach === true);
     await shot(`real-06-layout-${w}x${h}`);
-    if (w < 900) await shot(`real-06-layout-${w}x${h}-strip`);
+    if (w <= 1024) await shot(`real-06-layout-${w}x${h}-strip`);
   }
   const foreign = requests.filter((u) => !u.startsWith(BASE) && !u.startsWith('data:') && !u.startsWith('blob:') && !u.startsWith('about:') && !u.startsWith('ws://127.0.0.1') && !u.endsWith('/control'));
   check('Network: every request stayed on the app origin', foreign.length === 0 && canaryHits.length === 0, foreign.join(', '));

@@ -2,7 +2,7 @@
 // download or export decision reads it. Unknown inputs contribute no change, so it never claims unsupported savings.
 // There is deliberately no geometry simplification: triangles are always unchanged.
 import { fitDimensions } from './resample';
-import { perTextureMax, type StripOptions } from './stripOptions';
+import type { StripOptions } from './stripOptions';
 
 export interface EstimateTexture {
   textureIndex: number;
@@ -66,9 +66,9 @@ const sumBytes = (groups: Iterable<ImageGroup>, resized: boolean): number => {
   return total;
 };
 
-export function estimateOptimized(input: EstimateInput, options: StripOptions): EstimateResult {
+/** limits: the per-texture caps the run's first attempt applies (Budgets and Advanced overrides); none = textures keep their size. */
+export function estimateOptimized(input: EstimateInput, options: Pick<StripOptions, 'dedup' | 'prune'>, limits: ReadonlyMap<number, number> = new Map()): EstimateResult {
   const unused = new Set(input.unusedMaterials);
-  const limits = perTextureMax(input.textures, options);
   const imageKey = (t: EstimateTexture) => (t.imageIndex === null ? `t${t.textureIndex}` : `i${t.imageIndex}`);
   const mergedKey = (t: EstimateTexture) => (options.dedup && t.duplicateOf !== null ? `i${t.duplicateOf}` : imageKey(t));
 

@@ -4,16 +4,16 @@ import indexHtml from '../../index.html?raw';
 import { DEFAULT_STRIP_OPTIONS, optionsKey } from '../optimize/stripOptions';
 import { renderOptimizeStrip, type OptimizeStripCallbacks } from './optimizeStrip';
 import { deriveStripModel, type StripModel, type StripState } from './optimizeStripModel';
-import { done, outcome, running, stripState, verification } from './stripTestKit';
+import { done, outcome, running, stripState, verification, KEY, kitEstimate, TEST_BUDGETS } from './stripTestKit';
 
-const callbacks = (): OptimizeStripCallbacks => ({ onCleanup: vi.fn(), onResize: vi.fn(), onPreview: vi.fn(), onCancel: vi.fn(), onDownload: vi.fn(), onVariant: vi.fn(), onAdvancedToggle: vi.fn(), onOptions: vi.fn(), onMax: vi.fn(), onDiscard: vi.fn() });
+const callbacks = (): OptimizeStripCallbacks => ({ onCleanup: vi.fn(), onBudgetFloor: vi.fn(), onEditBudgets: vi.fn(), onPreview: vi.fn(), onCancel: vi.fn(), onDownload: vi.fn(), onVariant: vi.fn(), onAdvancedToggle: vi.fn(), onOptions: vi.fn(), onMax: vi.fn(), onDiscard: vi.fn() });
 const mount = (over: Partial<StripState> = {}, patch: Partial<StripModel> = {}, cb = callbacks()) => {
   const root = document.createElement('div');
   document.body.append(root);
   renderOptimizeStrip(root, { ...deriveStripModel(stripState(over)), ...patch }, cb);
   return { root, cb };
 };
-const key = optionsKey(DEFAULT_STRIP_OPTIONS);
+const key = optionsKey(DEFAULT_STRIP_OPTIONS, KEY);
 const verified = (over: Partial<StripState> = {}) => ({ state: done(verification(2000, 1000)), copyKey: key, ...over });
 
 describe('the strip in the page', () => {
@@ -38,14 +38,12 @@ describe('without a ready model', () => {
 });
 
 describe('layout of the strip', () => {
-  it('shows the title, automatic cleanup, the texture-resolution choice with a tooltip, the estimate and a collapsed Advanced region', () => {
+  it('shows the title, automatic cleanup, the lowest-allowed-resolution choice with a tooltip, the estimate and a collapsed Advanced region', () => {
     const { root } = mount();
     expect(root.querySelector('#strip-title')!.textContent).toBe('Reduce file size');
     expect(root.querySelector('.strip__eyebrow')!.textContent).toBe('Rescue Lab');
     expect(root.querySelector('#opt-cleanup')).toBeNull(); // cleanup is automatic; its switches are in Advanced
-    expect(root.querySelector<HTMLSelectElement>('#opt-resize')!.value).toBe('keep');
-    expect(root.querySelector('#opt-resize-info')!.getAttribute('aria-describedby')).toBe('opt-resize-tip');
-    expect(root.querySelector('#opt-resize-tip')!.getAttribute('role')).toBe('tooltip');
+    expect(root.querySelector('#opt-budget-floor')).toBeNull(); // the lowest allowed resolution lives in Advanced
     expect(root.querySelector('#opt-comparison')).toBeNull(); // the table appears only with measured values
     expect(root.querySelector('#opt-estimate [data-row="fileBytes"]')).not.toBeNull();
     expect(root.querySelector('#opt-preview')!.textContent).toBe('Create optimized copy');
@@ -53,24 +51,77 @@ describe('layout of the strip', () => {
     expect(root.querySelector('#opt-advanced')!.getAttribute('aria-expanded')).toBe('false');
     expect(root.querySelector('#opt-advanced-body')!.hasAttribute('hidden')).toBe(true);
   });
+  it('shows the target line and an Edit budgets button that calls the callback', () => {
+    const { root, cb } = mount({ destination: { id: 'shopify' }, budgets: { ...TEST_BUDGETS, fileSizeMiB: 4 } });
+    expect(root.querySelector('#opt-target-line')!.textContent).toContain('Target: 4.00 MiB from Budgets (Shopify)');
+    expect(root.querySelector('#opt-cap-line')).toBeNull();
+    const edit = root.querySelector<HTMLButtonElement>('#opt-edit-budgets')!;
+    expect(edit.type).toBe('button');
+    edit.click();
+    expect(cb.onEditBudgets).toHaveBeenCalledTimes(1);
+  });
+  it('shows the cap line when a texture is above the largest side', () => {
+    const { root } = mount({ budgets: { ...TEST_BUDGETS, maxTextureDimension: 512 } });
+    expect(root.querySelector('#opt-cap-line')!.textContent).toBe('Textures above 512 px are lowered to 512 px (Budgets).');
+  });
   it('labels estimated values as estimates, visibly', () => {
-    const { root } = mount({ options: { ...DEFAULT_STRIP_OPTIONS, resize: 512 } });
+    const { root } = mount({ estimate: kitEstimate(DEFAULT_STRIP_OPTIONS, new Map([[0, 512], [1, 512]])) });
     expect(root.querySelector('#opt-estimate [data-row="textureBytes"] dt')!.textContent).toBe('Estimated texture data');
     expect(root.querySelector('#opt-estimate [data-row="textureBytes"] [data-estimate="true"]')!.textContent!.startsWith('~')).toBe(true);
     expect(root.querySelector('#opt-estimate-note')!.textContent).toMatch(/measured when you create the optimized copy/);
   });
   it('reports dropdown changes through the callbacks', () => {
-    const { root, cb } = mount();
-    const resize = root.querySelector<HTMLSelectElement>('#opt-resize')!;
-    resize.value = '1024';
-    resize.dispatchEvent(new Event('change'));
-    expect(cb.onResize).toHaveBeenCalledWith(1024);
+    const { root, cb } = mount({ advancedOpen: true });
+    const floor = root.querySelector<HTMLSelectElement>('#opt-budget-floor')!;
+    floor.value = '512';
+    floor.dispatchEvent(new Event('change'));
+    expect(cb.onBudgetFloor).toHaveBeenCalledWith(512);
   });
   it('disables resizing with the reason when the browser cannot do it, but keeps cleanup available', () => {
-    const { root } = mount({ resize: { status: 'unavailable', reason: 'OffscreenCanvas is not available in this browser.' } });
+    const { root } = mount({ advancedOpen: true, resize: { status: 'unavailable', reason: 'OffscreenCanvas is not available in this browser.' } });
     expect(root.querySelector('#opt-resize-note')!.textContent).toContain('Resizing is unavailable: OffscreenCanvas');
-    expect(root.querySelector<HTMLSelectElement>('#opt-resize')!.disabled).toBe(true);
+    expect(root.querySelector<HTMLSelectElement>('#opt-budget-floor')!.disabled).toBe(true);
     expect(root.querySelector<HTMLButtonElement>('#opt-preview')!.disabled).toBe(false); // cleanup alone can still run
+  });
+});
+
+describe('texture resolution: Budgets line in the main column, lowest allowed resolution in Advanced', () => {
+  const side = (n: number) => ({ ...TEST_BUDGETS, maxTextureDimension: n });
+  it('the main column has a read-only Budgets line beside the target line and Edit budgets, and no floor select', () => {
+    const { root } = mount({ budgets: side(2048) });
+    const line = root.querySelector('#opt-texture-limit-line')!;
+    expect(line.textContent).toBe('Textures: at most 2048 px (Budgets)');
+    expect(line.querySelector('input, select, button')).toBeNull();
+    expect(root.querySelector('#opt-target-line')!.parentElement).toBe(line.parentElement);
+    expect(root.querySelector('#opt-edit-budgets')).not.toBeNull();
+    expect(root.querySelector('#opt-budget-floor')).toBeNull();
+  });
+  it('#opt-budget-floor sits inside the Advanced body with its explanation and its label', () => {
+    const { root } = mount({ advancedOpen: true });
+    const floor = root.querySelector<HTMLSelectElement>('#opt-budget-floor')!;
+    expect(root.querySelector('#opt-advanced-body')!.contains(floor)).toBe(true);
+    expect(floor.value).toBe('1024');
+    expect(root.querySelector('label[for="opt-budget-floor"]')!.textContent).toBe('Lowest allowed texture resolution');
+    expect(root.querySelector('#opt-floor-explain')!.textContent).toMatch(/only when the copy is still above the file-size target, and never below this value/);
+    expect(floor.getAttribute('aria-describedby')).toContain('opt-floor-explain');
+    expect(root.querySelector('#opt-budget-floor-info')!.getAttribute('aria-describedby')).toBe('opt-budget-floor-tip');
+    expect(root.querySelector('#opt-budget-floor-tip')!.getAttribute('role')).toBe('tooltip');
+  });
+  it('offers only options at most the Budgets side, plus "Do not resize textures"', () => {
+    const values = (n: number) => [...mount({ advancedOpen: true, budgets: side(n) }).root.querySelectorAll<HTMLOptionElement>('#opt-budget-floor option')].map((o) => o.value);
+    expect(values(1500)).toEqual(['1024', '512', 'keep']);
+    expect(values(8192)).toEqual(['4096', '2048', '1024', '512', 'keep']);
+    for (const n of [512, 1024, 2048]) expect(values(n).every((v) => v === 'keep' || Number(v) <= n)).toBe(true);
+  });
+  it('shows the clamp note and the lowered value when the stored floor is above the limit; no note otherwise', () => {
+    const lowered = mount({ advancedOpen: true, budgets: side(512), options: { ...DEFAULT_STRIP_OPTIONS, floor: 1024 } }).root;
+    expect(lowered.querySelector('#opt-floor-note')!.textContent).toBe('Lowest allowed resolution lowered to 512 px because Budgets allows at most 512 px.');
+    expect(lowered.querySelector<HTMLSelectElement>('#opt-budget-floor')!.value).toBe('512');
+    expect(mount({ advancedOpen: true, budgets: side(2048) }).root.querySelector('#opt-floor-note')).toBeNull();
+  });
+  it('is disabled while a run is in progress', () => {
+    expect(mount({ advancedOpen: true, state: running([]) }).root.querySelector<HTMLSelectElement>('#opt-budget-floor')!.disabled).toBe(true);
+    expect(mount({ advancedOpen: true }).root.querySelector<HTMLSelectElement>('#opt-budget-floor')!.disabled).toBe(false);
   });
 });
 
@@ -182,7 +233,28 @@ describe('focus', () => {
     expect(document.activeElement?.id).toBe('opt-preview');
     renderOptimizeStrip(root, { ...deriveStripModel(stripState({ state: { status: 'cancelled' } })), focus: 'status' }, callbacks());
     expect(document.activeElement?.id).toBe('opt-status');
-    renderOptimizeStrip(root, { ...deriveStripModel(stripState()), focus: 'resize-select' }, callbacks());
-    expect(document.activeElement?.id).toBe('opt-resize');
+    renderOptimizeStrip(root, { ...deriveStripModel(stripState({ advancedOpen: true })), focus: 'resize-select' }, callbacks());
+    expect(document.activeElement?.id).toBe('opt-budget-floor');
   });
+});
+
+describe('optimization button label and replace note (R17.2, R17.4, R17.5)', () => {
+  const NOTE = 'Replaces the current optimized copy.';
+  const cases = [
+    { name: 'Original shown, copy exists', over: { ...verified(), variant: 'original' as const }, label: 'Create optimized copy', note: true },
+    { name: 'copy shown, copy exists', over: { ...verified(), variant: 'optimized' as const }, label: 'Optimize', note: false },
+    { name: 'Original shown, no copy', over: { variant: 'original' as const }, label: 'Create optimized copy', note: false },
+    { name: 'copy variant selected, no copy', over: { variant: 'optimized' as const }, label: 'Create optimized copy', note: false },
+  ];
+  for (const c of cases) {
+    it(c.name, () => {
+      const { root } = mount(c.over);
+      const button = root.querySelector<HTMLButtonElement>('#opt-preview')!;
+      const note = root.querySelector('#opt-replace-note');
+      expect(button.textContent).toBe(c.label);
+      expect(note?.textContent ?? null).toBe(c.note ? NOTE : null);
+      expect(button.getAttribute('aria-describedby') ?? '').toContain(c.note ? 'opt-replace-note' : '');
+      if (!c.note) expect(button.hasAttribute('aria-describedby') && button.getAttribute('aria-describedby')!.includes('opt-replace-note')).toBe(false);
+    });
+  }
 });

@@ -54,7 +54,7 @@ describe('each allowed transform on the fixture', () => {
     expect(r.ok).toBe(true);
     if (!r.ok) return;
     expect(r.report.applied).toEqual(['textureResize']);
-    expect(r.report.resizedImages).toEqual([{ index: 0, fromBytes: original0.byteLength, toBytes: small.length, toSize: [32, 32] }]);
+    expect(r.report.resizedImages).toEqual([{ index: 0, fromBytes: original0.byteLength, toBytes: small.length, toSize: [32, 32], fromMime: 'image/png', toMime: 'image/png' }]);
     expect(Array.from(imageBytesOf(r.output, 0))).toEqual(Array.from(small));
     expect(Array.from(imageBytesOf(r.output, 1))).toEqual(Array.from(imageBytesOf(input, 1))); // unselected image unchanged
     expect(Array.from(imageBytesOf(r.output, 2))).toEqual(Array.from(imageBytesOf(input, 2)));
@@ -114,7 +114,7 @@ describe('refusing unsupported content before rewriting', () => {
   it.each([
     ['draco', 'KHR_draco_mesh_compression'],
     ['nested-unknown-extension', 'VENDOR_unknown_shine'],
-    ['webp-image', 'image/webp'],
+    ['avif-image', 'image/avif'],
     ['external-uri', 'textures/wood.png'],
     ['required-unknown', 'VENDOR_required_thing'],
     ['instancing', 'EXT_mesh_gpu_instancing'],

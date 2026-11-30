@@ -11,7 +11,9 @@ GLB Inspector itself is MIT licensed (see LICENSE).
 | @gltf-transform/core | 4.5.1 | MIT | github:donmccurdy/glTF-Transform | Copyright (c) 2024 Don McCurdy
 | @gltf-transform/extensions | 4.5.1 | MIT | github:donmccurdy/glTF-Transform | Copyright (c) 2024 Don McCurdy
 | @gltf-transform/functions | 4.5.1 | MIT | github:donmccurdy/glTF-Transform | Copyright (c) 2024 Don McCurdy
+| draco3dgltf | 1.5.9 | Apache-2.0 | https://github.com/google/draco |
 | gltf-validator | 2.0.0-dev.3.10 | Apache-2.0 | https://github.com/KhronosGroup/glTF-Validator |
+| meshoptimizer | 1.3.0 | MIT | https://github.com/zeux/meshoptimizer | Copyright (c) 2016-2026 Arseny Kapoulkine
 | three | 0.172.0 | MIT | https://github.com/mrdoob/three.js | Copyright © 2010-2024 three.js authors
 
 - **three** also provides `GLTFLoader` and `OrbitControls` (from `three/examples/jsm`), under the same license.

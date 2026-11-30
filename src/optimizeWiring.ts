@@ -1,28 +1,57 @@
 // Connects the "Optimize a copy" strip to the controller, the analysis of the original, the optimize session and the
 // download. All decisions live in the modules it calls; this file only gathers state and forwards events.
-import { resolveBuffers } from './analysis/accessors';
+import { resolveBuffers, type Buffers } from './analysis/accessors';
 import { imageBytes } from './analysis/images';
 import { startWorkerAnalysis } from './analysis/workerRunner';
-import { readSourceModel } from './analysis/source';
+import { readSourceModel, type SourceModel } from './analysis/source';
 import type { Measurements } from './analysis/types';
 import type { AnalysisSession } from './analysisSession';
 import type { InspectorController, PreviewVariant } from './controller';
+import { replaceAfterVerified, runInputsFor, type CopyRecord, type RunIntent, type RunRequest, type ShownBytes, type SourceKind } from './optimize/copyRecord';
+import { compareResults } from './optimize/compare';
+import { optimizedFileName } from './optimize/fileName';
 import { parseGlbContainer } from './glb';
 import { digestBytes } from './optimize/digest';
+import { largestMeshTriangles } from './optimize/budget';
+import { anchorPlacement, defaultSceneRoots, placementChosen, placementRefusal, type PlacementChoice } from './optimize/placement';
 import { estimateOptimized, type EstimateInput, type EstimateTexture } from './optimize/estimate';
 import type { OptimizeRunner, ResizeReply, ResizeRequest, TransformReply, TransformRequest, WorkerPort } from './optimize/protocol';
 import { compareInWorker, resizeCapabilityProblem, workerRunner } from './optimize/runner';
 import { OptimizeSession, type OptimizeStartInput } from './optimize/session';
-import { hasVariants, parseBudgetMiB, planBudgetCandidates, sizeBreakdown, sizeBreakdownOf, type SizeBreakdown } from './optimize/reduce';
-import { applyCleanupPreset, DEFAULT_STRIP_OPTIONS, optionsKey, parseMax, perTextureMax, type CleanupPreset, type ResizePreset, type StripOptions } from './optimize/stripOptions';
+import { hasVariants, sizeBreakdown, sizeBreakdownOf, type SizeBreakdown } from './optimize/reduce';
+import { applyCleanupPreset, clampFloor, DEFAULT_STRIP_OPTIONS, optionsKey, parseMax, type CleanupPreset, type ResizePreset, type StripOptions } from './optimize/stripOptions';
+import { currentDestination, subscribeDestination } from './destinationState';
+import { destinationLabel, profileOfDestination } from './profiles/destination';
+import { destinationForInspection, type CurrentCopy, type PreviewNumbers } from './inspectionContext';
+import { verdictForBuffer } from './profiles/verdictFor';
+import type { Verdict } from './profiles/evaluate';
+import { reportResultFor, type ReportCopy } from './report';
+import type { Budgets } from './settings';
 import { listTextureRows, type TextureRow } from './optimize/textureUsage';
-import { createVerifier, type VerifyResult } from './optimize/verify';
+import { createVerifier, type OriginalFacts, type VerifyResult } from './optimize/verify';
+import { limitValue } from './safety/limits';
+import { workerDecompressRunner } from './decompress/runner';
 import { preflightContainer } from './safety/preflight';
 import { byId } from './ui/dom';
+import type { Target } from './analysis/types';
+import { createPreviewer } from './optimize/simplifyPreview';
+import { extractSimplifyLoad } from './optimize/simplifyExtract';
+import type { SimplifyReply, SimplifyRequest, SimplifyRunner } from './optimize/simplifyProtocol';
+import { simplifyWorkerRunner } from './optimize/simplifyRunner';
+import { createEditMode, createEditorDock, pivotReset, pivotSetAnchor, pivotSetCustom, pivotSetMove, uvReset, uvSetEditAnyway, uvSetLock, uvSetOffset, uvSetRepeatSize, uvSetRotation, uvSetScale, viewerLabelText } from './ui/editDetail';
+import type { UvEditOp } from './optimize/transform/types';
+import type { UvTransform } from './optimize/uvEdit';
+import { measureUvTarget } from './optimize/uvFacts';
+import { computeAutoMatch } from './optimize/autoMatch';
+import type { ViewMode } from './viewport/diagnosticViews';
 import { renderOptimizeStrip, type OptimizeStripCallbacks } from './ui/optimizeStrip';
-import { copyOnScreen, deriveStripModel, focusAfter, stripActions, type FocusEvent, type StripState } from './ui/optimizeStripModel';
+import { copyOnScreen, deriveStripModel, focusAfter, planForStrip, stripActions, type FocusEvent, type StripState } from './ui/optimizeStripModel';
 
-interface Prepared { buffer: ArrayBuffer; rows: TextureRow[]; imageBytes(i: number): Uint8Array | null; estimates: OptimizeStartInput['estimates']; breakdown: SizeBreakdown; variants: boolean }
+/** What the inspector shows for the work-in-progress preview: its numbers (null while being measured) and that its issues are not checked. */
+export interface PreviewForInspector { numbers: PreviewNumbers | null; issuesChecked: false }
+const PREVIEW_NOTIFY_MS = 250;
+
+interface Prepared { buffer: ArrayBuffer; rows: TextureRow[]; imageBytes(i: number): Uint8Array | null; estimates: OptimizeStartInput['estimates']; breakdown: SizeBreakdown; variants: boolean; json: unknown }
 
 /** Unreferenced data the analysis of the original found, in words ("Ghost data"), or null. */
 export function ghostFromMeasurements(m: Measurements | null): string | null {
@@ -79,7 +108,7 @@ export function estimateInputFrom(input: {
   return { fileBytes: input.fileBytes, triangles: tri && tri.complete ? tri.rendered : null, textures, unusedMaterials };
 }
 
-export function setupOptimize(deps: { controller: InspectorController; analysis: AnalysisSession; toast(text: string): void; onVariantChange(): void; /** True when a 3D view is really drawing (WebGL up, context not lost). */ previewRendering?: () => boolean }) {
+export function setupOptimize(deps: { controller: InspectorController; analysis: AnalysisSession; /** The live Budgets: the target, the triangle limit and the largest texture side of every run. */ budgets: () => Budgets; toast(text: string): void; onVariantChange(): void; /** True when a 3D view is really drawing (WebGL up, context not lost). */ previewRendering?: () => boolean; /** The inspector: its Edit tab hosts the editor while Edit mode is open. */ inspector?: { setEditTab(open: boolean, content: () => HTMLElement, opener?: HTMLElement | null): void }; /** The current selection (shared with the object tree and the viewer): "Selected part" in Edit mode follows it. */ selection?: { get(): Target | null; subscribe(listener: (target: Target | null) => void): () => void }; /** The current view mode (it names the entry button and picks the editor section). */ viewMode?: () => ViewMode; /** Switches the viewer to a view mode (the editor's "Adjust UV mapping" button). */ showViewMode?: (mode: ViewMode) => void; /** The preview worker runner (the app's real one by default). */ simplifyRunner?: SimplifyRunner; /** Shows or hides the origin marker in the viewer (Edit mode, while an anchor or a move is pending). */ originMarker?: (on: boolean) => void; /** Frames the model and the world origin together (after an anchor or Move preview and after a placed copy is shown). */ reframe?: () => void }) {
   const { controller, analysis } = deps;
   const strip = byId('optimize-strip');
   const body = byId('strip-body');
@@ -88,7 +117,8 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
 
   // A runner that counts live workers, so the browser checks can prove none is left behind.
   let liveWorkers = 0;
-  let resizeJobs = 0; // resize requests ever sent (debug hook: proves that nothing was resized when it should not be)
+  let resizeJobs = 0; // requests that lower resolution: 'resize', plus 'encode' with a maxDimension below the image's longest declared side (debug hook: proves that nothing was resized when it should not be)
+  let encodeJobs = 0; // all encode requests ever sent
   const counted = <Q, R>(make: () => WorkerPort<Q, R>): WorkerPort<Q, R> => {
     const port = make();
     liveWorkers++;
@@ -98,30 +128,80 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
   const runner: OptimizeRunner = {
     resizeWorker: () => {
       const port = counted<ResizeRequest, ResizeReply>(() => workerRunner.resizeWorker());
-      return { ...port, post: (m, transfer) => { if (m.type === 'resize') resizeJobs++; port.post(m, transfer); } };
+      return { ...port, post: (m, transfer) => { if (m.type === 'resize') resizeJobs++; else if (m.type === 'encode') { encodeJobs++; const j = m.job; if (j.maxDimension !== null && j.maxDimension < Math.max(j.declared.width, j.declared.height)) resizeJobs++; } port.post(m, transfer); } };
     },
     transformWorker: () => counted<TransformRequest, TransformReply>(() => workerRunner.transformWorker()),
   };
 
+  // The Edit mode preview worker, counted like the others so the browser checks can prove it is gone after Edit mode.
+  const previewRunner = deps.simplifyRunner ?? simplifyWorkerRunner;
+  const simplifyRunner: SimplifyRunner = { simplifyWorker: () => counted<SimplifyRequest, SimplifyReply>(() => previewRunner.simplifyWorker()) };
+
+  // What the single Optimized_Copy contains (null = no copy, R17.12). Replaced only after a verified run, never by interaction alone.
+  let copyRecord: CopyRecord<VerifyResult> | null = null;
+  // The run in progress: its request (what it does on top of its source), the source facts the verifier compares with (null = the Original) and the version to show again if it fails.
+  let runRequest: RunRequest | null = null;
+  let runBaseline: OriginalFacts | null = null;
+  let runVariant: PreviewVariant = 'original';
+  // The version an open editor session started from (kept until Apply has handed it to the run: the editor closes first).
+  let editSource: ShownBytes | null = null;
+  // The editor's Apply puts its changes into `options` for the one run it starts; the strip's own placement is put back afterwards.
+  let pendingEdit: { placement: PlacementChoice | undefined } | null = null;
+  let lastRunUv: ReadonlyMap<number, UvTransform> | undefined;
+  /** Puts the last verified copy back on screen after a run that did not replace it (R17.10). */
+  function restoreCopy(): void {
+    const record = copyRecord;
+    if (!record) { controller.clearOptimized(); return; }
+    if (controller.getOptimized()?.buffer === record.bytes) { if (controller.getVariant() !== runVariant) controller.setVariant(runVariant); return; }
+    const name = controller.getState().status === 'ready' ? optimizedFileName((controller.getState() as { fileName: string }).fileName) : 'optimized.glb';
+    void controller.attachOptimized(record.bytes, name).then(() => { controller.setVariant(runVariant); deps.onVariantChange(); render(); }, () => { deps.toast('The earlier optimized copy could not be shown again.'); });
+  }
+  /** The comparison of a run from the copy still reads Original -> new copy; the gate and the manifest stay relative to the run's source. */
+  function verifyAgainstRunSource(base: ReturnType<typeof createVerifier>): ReturnType<typeof createVerifier> {
+    return async (output, report, signal, expected, chosen) => {
+      const v = await base(output, report, signal, expected, chosen);
+      const s = controller.getState();
+      if (!runBaseline || s.status !== 'ready') return v;
+      const a = analysis.getState();
+      return { ...v, comparison: compareResults({ byteLength: s.fileSize, measurements: a.status === 'done' ? a.measurements : null }, { byteLength: v.byteLength, measurements: v.measurements }, { resizedImages: report.resizedImages.length, semantics: v.semantics }) };
+    };
+  }
+
   const session = new OptimizeSession<VerifyResult>({
     runner,
     urls: { create: (blob) => URL.createObjectURL(blob), revoke: (url) => URL.revokeObjectURL(url) },
-    release: () => controller.clearOptimized(),
+    release: () => { copyRecord = null; controller.clearOptimized(); },
+    restore: () => restoreCopy(),
     exportAllowed: (v) => v.gate.allowed && v.outputValid,
-    verify: createVerifier({
+    verify: verifyAgainstRunSource(createVerifier({
       controller,
       startAnalysis: startWorkerAnalysis,
-      compare: (a, b, manifest, signal) => compareInWorker(a, b, manifest, signal, (d) => { liveWorkers += d; }),
+      decompress: (bytes, signal) => workerDecompressRunner(bytes, { signal, deadlineMs: limitValue('decompressDeadlineMs') }),
+      compare: (a, b, expected, signal) => compareInWorker(a, b, expected, signal, (d) => { liveWorkers += d; }),
+      // The baseline of the verification is the run's source: the Original, or the copy the run started from (R12.2, R17.6).
       original: () => {
+        if (runBaseline) return runBaseline;
         const s = controller.getState();
         const a = analysis.getState();
-        return s.status === 'ready' ? { bytes: s.buffer, fileName: s.fileName, measurements: a.status === 'done' ? a.measurements : null } : null;
+        return s.status === 'ready' ? { bytes: s.buffer, fileBytes: s.fileSize, fileName: s.fileName, measurements: a.status === 'done' ? a.measurements : null } : null;
       },
-    }),
+    })),
   });
   session.bind(controller);
 
-  let options: StripOptions = DEFAULT_STRIP_OPTIONS;
+  // The lowest allowed resolution starts from the active profile and follows it until the user picks one.
+  let floorTouched = false;
+  let options: StripOptions = { ...DEFAULT_STRIP_OPTIONS, floor: profileOfDestination(currentDestination()).floorDefault };
+  const keyContext = () => ({ budgets: deps.budgets(), destination: currentDestination() });
+  // The stored floor never stays above the Budgets largest texture side: it is lowered and persisted, and the strip says so.
+  let floorLoweredFrom: ResizePreset | undefined;
+  const syncFloor = () => {
+    const clamp = clampFloor(options.floor, deps.budgets().maxTextureDimension);
+    if (!clamp.changed) return;
+    floorLoweredFrom = options.floor;
+    options = { ...options, floor: clamp.floor };
+    downloadStarted = false;
+  };
   let advancedOpen = false;
   let inputs = new Map<number, string>();
   let errors = new Map<number, string>();
@@ -132,8 +212,6 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
   let probed = false;
   let pendingFocus: FocusEvent | null = null;
   let cachedEstimate: { buffer: ArrayBuffer; measurements: Measurements | null; duplicates: boolean; input: EstimateInput } | null = null;
-  let budgetRaw = '';
-  let budgetError: string | null = null;
   let copyBreakdown: { output: Uint8Array; breakdown: SizeBreakdown | null } | null = null;
   const breakdownOfCopy = (): SizeBreakdown | null => {
     const r = session.currentResult();
@@ -142,18 +220,193 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
     return copyBreakdown.breakdown;
   };
 
-  function prepare(): Prepared | null {
-    const s = controller.getState();
-    if (s.status !== 'ready') return null;
-    if (prepared?.buffer === s.buffer) return prepared;
-    const parsed = parseGlbContainer(s.buffer);
+  let sourceOf: { json: unknown; model: ReturnType<typeof readSourceModel> } | null = null;
+  /** The glTF mesh the current selection stands for (a node that draws a mesh, or a primitive), with the selection's label. */
+  function selectedPart(): { mesh: number; label: string } | null {
+    const t = deps.selection?.get() ?? null;
+    const p = prepare();
+    if (!t || !p) return null;
+    if (t.kind === 'primitive') return { mesh: t.mesh, label: t.label };
+    if (t.kind !== 'node') return null;
+    const known = sourceOf;
+    const cached = known && known.json === p.json ? known : { json: p.json, model: readSourceModel(p.json as Parameters<typeof readSourceModel>[0]) };
+    sourceOf = cached;
+    const mesh = cached.model.nodes[t.node]?.mesh ?? null;
+    return mesh === null ? null : { mesh, label: t.label };
+  }
+  // The plain file read again for the UV facts (model and buffers), kept for as long as the same file is open.
+  let uvCache: { buffer: ArrayBuffer; model: SourceModel; buffers: Buffers } | null = null;
+  function uvContext(source?: ShownBytes): { model: SourceModel; buffers: Buffers } | null {
+    const f = source ? factsOf(source) : shownNow();
+    if (!f) return null;
+    if (uvCache?.buffer === f.bytes) return uvCache;
+    const parsed = parseGlbContainer(f.bytes);
     if (!parsed.ok) return null;
     const { json, binChunk } = parsed.container;
-    const buffers = resolveBuffers(json, binChunk ? new Uint8Array(s.buffer, binChunk.offset, binChunk.length) : null);
+    uvCache = { buffer: f.bytes, model: readSourceModel(json), buffers: resolveBuffers(json, binChunk ? new Uint8Array(f.bytes, binChunk.offset, binChunk.length) : null) };
+    return uvCache;
+  }
+  // The working preview's own numbers for the inspector, and a throttled "they changed" notice (at most one per 250 ms,
+  // first and last change always delivered; opening or leaving Edit mode is delivered at once).
+  const previewListeners = new Set<() => void>();
+  let previewKey = 'off';
+  let previewSentAt = -Infinity;
+  let previewTimer: number | null = null;
+  function previewForInspector(): PreviewForInspector | null {
+    if (!edit.isOpen()) return null;
+    const v = edit.view();
+    const counts = shownNow()?.measurements?.metrics?.counts;
+    // Triangles are the whole file's rendered triangles after the current preview indices (the readout's "after" number).
+    // Materials and textures are the original's counts: simplifying, UV edits and pivot moves never add or remove them.
+    // Issues are not measured on a preview (the analysis only runs when the copy is created), hence `issuesChecked: false`.
+    const numbers = v.trianglesAfter !== null && counts ? { triangles: v.trianglesAfter, materials: counts.materials, textures: counts.textures } : null;
+    return { numbers, issuesChecked: false };
+  }
+  function notifyPreview(): void {
+    const p = previewForInspector();
+    const key = p ? (p.numbers ? `${p.numbers.triangles}/${p.numbers.materials}/${p.numbers.textures}` : 'measuring') : 'off';
+    if (key === previewKey) return;
+    const leaving = (key === 'off') !== (previewKey === 'off');
+    previewKey = key;
+    const fire = () => { previewTimer = null; previewSentAt = Date.now(); previewListeners.forEach((l) => l()); };
+    if (previewTimer !== null) { if (leaving) { window.clearTimeout(previewTimer); fire(); } return; }
+    const wait = PREVIEW_NOTIFY_MS - (Date.now() - previewSentAt);
+    if (leaving || wait <= 0) fire(); else previewTimer = window.setTimeout(fire, wait);
+  }
+  function subscribePreviewNumbers(listener: () => void): () => void { previewListeners.add(listener); return () => { previewListeners.delete(listener); }; }
+  let uvOps: UvEditOp[] = []; // the baked operations of options.uv (original indices), handed to every run
+  let previewResults = 0; // debug only: how many preview results arrived (read through __optimizeDebug.previewResults)
+  const edit = createEditMode({
+    controller,
+    makePreviewer: (callbacks) => createPreviewer(simplifyRunner, { ...callbacks, onResult: (r) => { previewResults++; callbacks.onResult(r); } }),
+    extract: (buffer) => {
+      const parsed = parseGlbContainer(buffer);
+      if (!parsed.ok) return { ok: false, reason: 'Edit detail is not available: the file could not be read again.' };
+      const { json, binChunk } = parsed.container;
+      return extractSimplifyLoad(json as Parameters<typeof extractSimplifyLoad>[0], binChunk ? new Uint8Array(buffer, binChunk.offset, binChunk.length) : null);
+    },
+    selectedPart,
+    hasSelection: () => (deps.selection?.get() ?? null) !== null,
+    limitMm: () => options.maxDeviationMm ?? 1,
+    // What the shown copy already contains (Original-relative ratios). An Original-sourced session starts from the plain Original: nothing that only the copy has.
+    applied: () => (shownNow()?.kind === 'copy' && copyRecord ? copyRecord.appliedOps.meshRatios : new Map()),
+    uv: {
+      facts: (mesh, start, source) => {
+        const ctx = uvContext(source);
+        const p = prepare(source ? factsOf(source) : undefined);
+        if (!ctx || !p) return null;
+        const size = (texture: number) => { const row = p.rows.find((r) => r.textureIndex === texture); return row && row.width && row.height ? { w: row.width, h: row.height } : null; };
+        return measureUvTarget({ model: ctx.model, buffers: ctx.buffers, mesh, textureSize: size, ...(start ? { start } : {}) });
+      },
+      // UV edits are always relative to the shown UVs (an editor session opens at identity), so nothing earlier is merged into a session.
+      applied: () => new Map(),
+    },
+    // Auto-match runs on the Shown_Source facts (the version the editor started from) and only returns numbers; nothing is saved before Apply.
+    uvAutoMatch: (mesh) => {
+      const ctx = uvContext();
+      const p = prepare();
+      if (!ctx || !p) return null;
+      const textureSize = (texture: number) => { const row = p.rows.find((r) => r.textureIndex === texture); return row && row.width && row.height ? { w: row.width, h: row.height } : null; };
+      return computeAutoMatch({ model: ctx.model, buffers: ctx.buffers, mesh, textureSize, editAnyway: edit.uvView()?.editAnyway === true });
+    },
+    pivot: {
+      bounds: (source) => (source ? factsOf(source) : shownNow())?.measurements?.metrics?.bounds ?? null,
+      refusal: (source) => { const p = prepare(source ? factsOf(source) : undefined); return p ? placementRefusal(p.json) : null; },
+      roots: (source) => { const p = prepare(source ? factsOf(source) : undefined); return p ? defaultSceneRoots(p.json) : null; },
+      unitFactor: () => options.placement?.unitFactor ?? null,
+      ...(deps.originMarker ? { marker: deps.originMarker } : {}),
+      ...(deps.reframe ? { reframe: deps.reframe } : {}),
+    },
+    commit: (ratios, uv, pivot) => {
+      uvOps = uv?.ops ?? [];
+      pendingEdit = { placement: options.placement };
+      const { uv: _old, ...rest } = options;
+      // Anchor and Move fold into the one placement the run applies (Fix units, then anchor, then Move); a session that set neither keeps what was chosen before.
+      const next = pivot ? withChoice(rest, { anchor: pivot.anchor, move: pivot.move, unitFactor: options.placement?.unitFactor ?? null }) : rest;
+      setOptions({ ...next, perMesh: ratios, ...(uv && uv.transforms.size > 0 ? { uv: uv.transforms } : {}) });
+      const source = editSource;
+      editSource = null;
+      startRun(source);
+    },
+    changed: (kind) => { const live = edit.isOpen() ? edit.source() : null; if (live) editSource = live; if (kind === 'structure') { render(); syncEditTab(); } else { dock.notePending(edit.pending()); dock.patch(edit.view()); pushUv(); pushPivot(); } notifyPreview(); },
+    toast: deps.toast,
+    opener: () => document.getElementById('opt-edit-detail'),
+  });
+  let shownMode: ViewMode = deps.viewMode?.() ?? 'material';
+  const modeNow = (): ViewMode => deps.viewMode?.() ?? shownMode;
+  const dock = createEditorDock({
+    onEditTarget: (target) => {
+      if (target === 'model') dock.setTarget({ kind: 'not-editable', label: 'Whole model', reason: '' }, edit.view(), true);
+      else dock.setTarget(edit.selectionInfo(), edit.view());
+      edit.setTarget(target);
+    },
+    onEditRatio: (ratio) => edit.setRatio(ratio),
+    onEditApply: () => edit.apply(),
+    onEditDiscard: () => { void edit.discard(); },
+    onAdjustUv: () => deps.showViewMode?.('uv'),
+    onUvScale: (u, v, axis) => edit.uvEdit((st) => uvSetScale(st, axis ?? 'u', axis === 'v' ? v : u)),
+    onUvRotation: (deg) => edit.uvEdit((st) => uvSetRotation(st, deg)),
+    onUvOffset: (u, v, axis) => edit.uvEdit((st) => uvSetOffset(st, axis ?? 'u', axis === 'v' ? v : u)),
+    onUvLock: (lock) => edit.uvEdit((st) => uvSetLock(st, lock)),
+    onUvRepeat: (cmU, cmV, axis) => edit.uvEdit((st) => uvSetRepeatSize(st, axis ?? 'u', (axis === 'v' ? cmV : cmU) / 100)),
+    onUvEditAnyway: () => edit.uvEdit((st) => uvSetEditAnyway(st, true)),
+    onAutoMatch: () => edit.uvAutoMatch(),
+    onUvReset: () => edit.uvEdit(uvReset),
+    onPivotAnchor: (kind) => edit.pivotEdit((st) => pivotSetAnchor(st, kind)),
+    onPivotCustom: (axis, value) => edit.pivotEdit((st) => pivotSetCustom(st, axis, value)),
+    onPivotMove: (axis, value) => edit.pivotEdit((st) => pivotSetMove(st, axis, value)),
+    onPivotReset: () => edit.pivotEdit(pivotReset),
+    onConfirmWhole: () => { dock.setTarget(edit.selectionInfo(), edit.view(), true); edit.selectionChanged(true); },
+  }, null, () => edit.opener());
+  /** The Edit tab follows the edit session: open while Edit mode is, closed (and empty) otherwise. */
+  function syncEditTab(): void {
+    if (!edit.isOpen()) { if (dock.isOpen()) { const opener = dock.opener(); dock.close(); deps.inspector?.setEditTab(false, dock.content, opener); } return; }
+    const view = edit.view();
+    if (!dock.isOpen()) { deps.inspector?.setEditTab(true, dock.content, edit.opener()); dock.open(view); edit.setMode(modeNow()); dock.setViewMode(modeNow(), view); }
+    dock.setPending(edit.pending(), view);
+    pushUv();
+    pushPivot();
+  }
+  /** The UV state of the current target goes to the dock (patched in place while the UV panel is showing). */
+  function pushUv(): void { if (dock.isOpen()) dock.setUv(edit.uvView(), edit.view()); }
+  /** The pivot state goes to the dock (patched in place, so focus and caret stay). */
+  function pushPivot(): void { if (dock.isOpen()) dock.setPivot(edit.pivotView(), edit.view()); }
+  // The selection sets the target by itself: no radio click. Nothing selected means the whole model.
+  deps.selection?.subscribe(() => {
+    if (!edit.isOpen()) return;
+    dock.notePending(edit.pending()); // the re-render below must show the real count, not the one from the last structure change
+    dock.setTarget(edit.selectionInfo(), edit.view());
+    edit.selectionChanged();
+    pushUv();
+  });
+
+  /** The version on screen (or the one the open editor session started from), with what a run needs to know about it. */
+  interface ShownFacts { kind: SourceKind; bytes: ArrayBuffer; fileSize: number; measurements: Measurements | null }
+  function factsOf(source: ShownBytes): ShownFacts {
+    const s = controller.getState();
+    const a = analysis.getState();
+    if (source.kind === 'original') return { kind: 'original', bytes: source.bytes, fileSize: s.status === 'ready' && s.buffer === source.bytes ? s.fileSize : source.bytes.byteLength, measurements: a.status === 'done' ? a.measurements : null };
+    return { kind: 'copy', bytes: source.bytes, fileSize: source.bytes.byteLength, measurements: copyRecord && copyRecord.bytes === source.bytes ? copyRecord.verification.measurements : null };
+  }
+  function shownNow(): ShownFacts | null {
+    const s = controller.getState();
+    if (s.status !== 'ready') return null;
+    const live = edit.isOpen() ? edit.source() : null;
+    const shown = live ?? controller.shownSource();
+    return shown ? factsOf(shown) : null;
+  }
+  function prepare(src?: ShownFacts): Prepared | null {
+    const f = src ?? shownNow();
+    if (!f) return null;
+    if (prepared?.buffer === f.bytes) return prepared;
+    const parsed = parseGlbContainer(f.bytes);
+    if (!parsed.ok) return null;
+    const { json, binChunk } = parsed.container;
+    const buffers = resolveBuffers(json, binChunk ? new Uint8Array(f.bytes, binChunk.offset, binChunk.length) : null);
     const images = readSourceModel(json).images;
     const bytesOf = (i: number) => (images[i] ? imageBytes(json, buffers, images[i]!) : null);
-    const pre = preflightContainer(s.buffer, parsed.container);
-    prepared = { buffer: s.buffer, rows: listTextureRows(json, bytesOf), imageBytes: bytesOf, estimates: { decodedTextureBytes: pre.estimates.decodedTextureBytes, vertices: pre.estimates.vertices, indices: pre.estimates.indices }, breakdown: sizeBreakdown(json, s.buffer.byteLength), variants: hasVariants(json) };
+    const pre = preflightContainer(f.bytes, parsed.container);
+    prepared = { buffer: f.bytes, rows: listTextureRows(json, bytesOf), imageBytes: bytesOf, estimates: { decodedTextureBytes: pre.estimates.decodedTextureBytes, vertices: pre.estimates.vertices, indices: pre.estimates.indices }, breakdown: sizeBreakdown(json, f.fileSize), variants: hasVariants(json), json };
     return prepared;
   }
 
@@ -168,23 +421,71 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
 
   /** The estimate is recomputed on every render from cached plain data; only the input is cached. */
   function estimate(): StripState['estimate'] {
-    const s = controller.getState();
+    const f = shownNow();
     const p = prepare();
-    if (s.status !== 'ready' || !p) return estimateOptimized({ fileBytes: 0, triangles: null, textures: [], unusedMaterials: [] }, options);
-    const a = analysis.getState();
-    const measurements = a.status === 'done' ? a.measurements : null;
-    if (!cachedEstimate || cachedEstimate.buffer !== s.buffer || cachedEstimate.measurements !== measurements || cachedEstimate.duplicates !== options.dedup) {
-      cachedEstimate = { buffer: s.buffer, measurements, duplicates: options.dedup, input: estimateInputFrom({ rows: p.rows, imageBytes: p.imageBytes, fileBytes: s.buffer.byteLength, measurements, duplicates: options.dedup }) };
+    if (!f || !p) return estimateOptimized({ fileBytes: 0, triangles: null, textures: [], unusedMaterials: [] }, options);
+    const measurements = f.measurements;
+    if (!cachedEstimate || cachedEstimate.buffer !== f.bytes || cachedEstimate.measurements !== measurements || cachedEstimate.duplicates !== options.dedup) {
+      cachedEstimate = { buffer: f.bytes, measurements, duplicates: options.dedup, input: estimateInputFrom({ rows: p.rows, imageBytes: p.imageBytes, fileBytes: f.fileSize, measurements, duplicates: options.dedup }) };
     }
-    return estimateOptimized(cachedEstimate.input, options);
+    return estimateOptimized(cachedEstimate.input, options, planOf(cachedEstimate.input.fileBytes, cachedEstimate.input.triangles)?.attempts[0]?.perTexture);
   }
 
+  /** The attempts a run would make now, from the live Budgets and the destination's profile (the same call Create uses). */
+  function planOf(fileBytes: number | null, triangles: number | null) {
+    syncFloor();
+    const p = prepare();
+    return p ? planForStrip({ ...keyContext(), rows: p.rows, options, fileBytes, triangles, resizeAvailable: resize.status === 'ok' }) : null;
+  }
+
+  let verdictCache: { key: unknown[]; value: NonNullable<StripState['verdicts']> | null } | null = null;
+  /** Original and copy verdicts for the active non-Custom profile; the copy's comes from its own bytes and measurements. */
+  function verdicts(): StripState['verdicts'] {
+    const d = currentDestination();
+    const s = controller.getState();
+    const a = analysis.getState();
+    const r = session.currentResult();
+    if (!destinationForInspection(d) || s.status !== 'ready' || a.status !== 'done' || !r) return null;
+    const budgets = deps.budgets();
+    const key = [d.id, d.id === 'custom' ? d.basedOn : null, s.buffer, a.measurements, r.output, r.verification.measurements, budgets];
+    if (verdictCache && verdictCache.key.length === key.length && verdictCache.key.every((k, i) => k === key[i])) return verdictCache.value;
+    const profile = profileOfDestination(d);
+    const original: Verdict | null = verdictForBuffer(profile, s.buffer, a.measurements, budgets, s.fileSize, s.originalBuffer ?? null);
+    const copy = verdictForBuffer(profile, r.output, r.verification.measurements ?? null, budgets);
+    verdictCache = { key, value: original ? { original, copy } : null };
+    return verdictCache.value;
+  }
+  /** Placement facts of the opened model once the analysis is done: its bounds, whether moving is refused, and the failing placement rules of the destination. */
+  function placementState(): StripState['placementState'] {
+    const p = prepare();
+    const a = analysis.getState();
+    const f = shownNow();
+    if (!p || !f || a.status !== 'done') return null;
+    const d = currentDestination();
+    const results = destinationForInspection(d) ? originalVerdict()?.results ?? [] : [];
+    const failing = (...ids: string[]) => results.some((r) => r.status === 'fail' && ids.includes(r.ruleId));
+    return { bounds: f.measurements?.metrics?.bounds ?? null, refusal: placementRefusal(p.json), verdict: destinationForInspection(d) ? originalVerdict() : null, fails: { floor: failing('resting-on-floor', 'origin-at-base'), scale: failing('real-world-scale') } };
+  }
+  let originalVerdictCache: { key: unknown[]; value: Verdict | null } | null = null;
+  function originalVerdict(): Verdict | null {
+    const d = currentDestination();
+    const s = controller.getState();
+    const a = analysis.getState();
+    if (s.status !== 'ready' || a.status !== 'done') return null;
+    const budgets = deps.budgets();
+    const key = [d.id, d.id === 'custom' ? d.basedOn : null, s.buffer, a.measurements, budgets];
+    if (originalVerdictCache && originalVerdictCache.key.every((k, i) => k === key[i])) return originalVerdictCache.value;
+    originalVerdictCache = { key, value: verdictForBuffer(profileOfDestination(d), s.buffer, a.measurements, budgets, s.fileSize, s.originalBuffer ?? null) };
+    return originalVerdictCache.value;
+  }
   function stripState(): StripState {
+    syncFloor();
     const p = prepare();
     const a = analysis.getState();
     return {
-      availability: availability(), resize, options, rows: p?.rows ?? [], state: session.getState(), variant: controller.getVariant(), copyKey, downloadStarted, estimate: estimate(), advancedOpen, inputs, errors, focus: null, rendering: deps.previewRendering?.() ?? true,
-      budgetRaw, budgetError, breakdown: p?.breakdown ?? null, copyBreakdown: breakdownOfCopy(), ghost: ghostFromMeasurements(a.status === 'done' ? a.measurements : null), originalHasVariants: p?.variants ?? false,
+      availability: availability(), resize, options, rows: p?.rows ?? [], state: session.getState(), variant: controller.getVariant(), copyKey, downloadStarted, estimate: estimate(), advancedOpen, ...(floorLoweredFrom !== undefined ? { floorLoweredFrom } : {}), inputs, errors, focus: null, rendering: deps.previewRendering?.() ?? true, viewMode: modeNow(),
+      ...(options.uv && options.uv.size > 0 ? { uvTransforms: options.uv } : lastRunUv && lastRunUv.size > 0 ? { uvTransforms: lastRunUv } : {}), ...(copyRecord ? { carried: { uvMeshes: [...copyRecord.appliedOps.uvMatrices.keys()], placement: copyRecord.appliedOps.placement } } : {}), ...keyContext(), breakdown: p?.breakdown ?? null, copyBreakdown: breakdownOfCopy(), ghost: ghostFromMeasurements(a.status === 'done' ? a.measurements : null), originalHasVariants: p?.variants ?? false, verdicts: verdicts(), placementState: placementState(),
+      ...(edit.isOpen() ? { edit: edit.view() } : {}),
     };
   }
 
@@ -203,7 +504,7 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
     variantLabel.hidden = !optimized || !drawing;
     const showingCopy = copyOnScreen(controller.getVariant(), optimized !== null, drawing);
     variantLabel.className = `variant-label${showingCopy ? ' variant-label--optimized' : ''}`;
-    variantLabel.textContent = showingCopy ? 'Showing: Optimized copy' : 'Showing: Original';
+    variantLabel.textContent = viewerLabelText(showingCopy, edit.isOpen());
   }
 
   async function probeResize(): Promise<void> {
@@ -219,35 +520,89 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
       port.post({ type: 'probe' });
     });
     port.terminate();
-    resize = answer && answer.type === 'probe-result' ? (answer.ok ? { status: 'ok' } : { status: 'unavailable', reason: answer.reason }) : { status: 'unavailable', reason: 'The browser did not answer the image-resizing self-test.' };
+    resize = answer && answer.type === 'probe-result' ? (answer.ok ? { status: 'ok', webp: answer.webp } : { status: 'unavailable', reason: answer.reason }) : { status: 'unavailable', reason: 'The browser did not answer the image-resizing self-test.' };
     render();
   }
 
+  const withChoice = (o: StripOptions, choice: PlacementChoice): StripOptions => {
+    const { placement: _old, ...rest } = o;
+    return placementChosen(choice) ? { ...rest, placement: choice } : rest;
+  };
   const setOptions = (next: StripOptions) => { options = next; downloadStarted = false; render(); };
+
+  /** The bytes of a Uint8Array as an ArrayBuffer of their own. */
+  const ownBytes = (u: Uint8Array): ArrayBuffer => u.buffer.slice(u.byteOffset, u.byteOffset + u.byteLength) as ArrayBuffer;
+  /** Largest side each texture was capped to by a run, from what the run really did. */
+  const capsOf = (images: ReadonlyArray<{ status: string; requestedMax: number; textureIndices: number[] }>): Map<number, number> => {
+    const caps = new Map<number, number>();
+    for (const im of images) if (im.status === 'resized' && im.requestedMax > 0) for (const t of im.textureIndices) caps.set(t, Math.min(im.requestedMax, caps.get(t) ?? Infinity));
+    return caps;
+  };
+
+  /**
+   * Starts a run from the version on screen (or, for the editor's Apply, the version its session started from). The Original is the source
+   * when it is shown: nothing that only the copy contains reaches the run (R17.3). The copy is the source when it is shown: the run keeps
+   * what it contains and only does what is not in it yet (R17.6, R17.11).
+   */
+  function startRun(from: ShownBytes | null): void {
+    try {
+      const s = controller.getState();
+      const shown = from ?? controller.shownSource();
+      if (s.status !== 'ready' || !shown) return;
+      const src = factsOf(shown);
+      const p = prepare(src);
+      if (!p) return;
+      if (!stripActions(stripState()).preview.enabled) return;
+      const tri = src.measurements?.metrics?.triangles;
+      // Always planned from the live Budgets and the profile: the file-size target, the triangle limit and the largest texture
+      // side come from Budgets; the floor limits the size ladder; the Advanced overrides are explicit caps.
+      const plan = planOf(src.fileSize, tri && tri.complete ? tri.rendered : null);
+      if (!plan || plan.attempts.length === 0) { deps.toast(plan?.reason ?? 'There is nothing to change with the current settings.'); return; }
+      const bounds = src.measurements?.metrics?.bounds ?? null;
+      const roots = defaultSceneRoots(p.json);
+      const wanted = options.placement ? anchorPlacement(bounds, options.placement.anchor, options.placement.move, options.placement.unitFactor) : null;
+      if (options.placement && plan.attempts.some((a) => a.steps.placement) && (!wanted || !roots)) { deps.toast('The placement fix needs exact model bounds and a default scene, which this file does not give. Switch the placement fix off.'); return; }
+      const intent: RunIntent = {
+        perTexture: new Map(),
+        ...(options.perMesh && options.perMesh.size > 0 ? { perMesh: options.perMesh } : {}),
+        ...(options.uv && options.uv.size > 0 ? { uv: options.uv } : {}),
+        ...(options.placement ? { placement: options.placement } : {}),
+        compression: options.compression,
+      };
+      const request = runInputsFor(shown, copyRecord, intent, bounds);
+      const fix = request.placement;
+      downloadStarted = false;
+      pendingFocus = 'start';
+      const floor = resize.status === 'ok' ? plan.floor : 'keep';
+      // The profile's image types, without WebP when this browser cannot really produce it (the probe said so).
+      const allowed = profileOfDestination(currentDestination()).allowedImageTypes.filter((t) => t !== 'image/webp' || (resize.status === 'ok' && resize.webp === true));
+      runRequest = request;
+      runVariant = request.source === 'copy' ? 'optimized' : 'original';
+      runBaseline = request.source === 'copy' ? { bytes: request.bytes, fileBytes: request.bytes.byteLength, fileName: s.fileName, measurements: src.measurements } : null;
+      const started = session.start({ fileName: s.fileName, bytes: request.bytes, originalFileBytes: src.fileSize, dedup: options.dedup, prune: options.prune, rows: p.rows, perTexture: new Map(), imageBytes: p.imageBytes, estimates: p.estimates, encode: { json: p.json, allowed }, ...(fix && roots ? { placement: { factor: fix.factor, offset: fix.offset, roots, anchor: fix.anchor, move: fix.move } } : {}), simplify: { maxDeviationMm: options.maxDeviationMm ?? 1, budget: keyContext().budgets.maxTriangles, ...(request.perMesh.size > 0 ? { perMesh: request.perMesh } : {}), largestMeshTriangles: largestMeshTriangles(p.json) }, ...(request.uv.size > 0 && uvOps.length > 0 ? { uvEdits: uvOps } : {}), plan: { targetBytes: plan.targetBytes, candidates: plan.attempts, floor, originalMeetsAll: plan.originalMeetsAll } });
+      lastRunUv = options.uv;
+      if (started.started) {
+        // What the editor chose belongs to this run only: the copy now holds it (R17.12), so no later run sends it again.
+        if (pendingEdit) { const { perMesh: _m, uv: _u, placement: _p, ...rest } = options; options = { ...rest, ...(pendingEdit.placement ? { placement: pendingEdit.placement } : {}) }; uvOps = []; }
+        copyKey = optionsKey(options, keyContext());
+      }
+    } finally {
+      if (pendingEdit) { const { perMesh: _m, uv: _u, placement: _p, ...rest } = options; options = { ...rest, ...(pendingEdit.placement ? { placement: pendingEdit.placement } : {}) }; uvOps = []; pendingEdit = null; }
+      render();
+    }
+  }
 
   const callbacks: OptimizeStripCallbacks = {
     onCleanup: (preset: Exclude<CleanupPreset, 'custom'>) => setOptions({ ...options, ...applyCleanupPreset(preset) }),
-    onResize: (preset: ResizePreset) => setOptions({ ...options, resize: preset }),
     onOptions: (o) => setOptions({ ...options, dedup: o.dedup, prune: o.prune }),
-    onBudgetToggle: (enabled) => {
-      const parsed = parseBudgetMiB(budgetRaw);
-      budgetError = enabled && budgetRaw.trim() !== '' ? parsed.error : null;
-      setOptions({ ...options, budget: { enabled, maxBytes: parsed.bytes, floor: options.budget?.floor ?? 1024 } });
-    },
-    onBudgetFloor: (floor) => setOptions({ ...options, budget: { enabled: true, maxBytes: options.budget?.maxBytes ?? null, floor } }),
-    onBudgetMax: (raw) => {
-      budgetRaw = raw;
-      const parsed = parseBudgetMiB(raw);
-      budgetError = raw.trim() === '' ? null : parsed.error;
-      options = { ...options, budget: { enabled: true, maxBytes: parsed.bytes, floor: options.budget?.floor ?? 1024 } };
-      downloadStarted = false;
-      // Only the field and the Create button change while typing, so the caret is never lost; the rest follows on commit.
-      const field = body.querySelector<HTMLInputElement>('#opt-budget-max');
-      field?.setAttribute('aria-invalid', String(Boolean(budgetError)));
-      const { preview } = stripActions(stripState());
-      const button = body.querySelector<HTMLButtonElement>('#opt-preview');
-      if (button) { button.disabled = !preview.enabled; if (preview.why && !preview.enabled) button.title = preview.why; else button.removeAttribute('title'); }
-    },
+    onEncode: (encode: boolean) => setOptions({ ...options, encode }),
+    onMaxDeviation: (mm: number) => setOptions({ ...options, maxDeviationMm: Math.min(10, Math.max(0.1, Math.round(mm * 100) / 100)) }),
+    onCompression: (compression) => setOptions({ ...options, compression }),
+    onBudgetFloor: (floor: ResizePreset) => { floorTouched = true; floorLoweredFrom = undefined; setOptions({ ...options, floor }); },
+    onPlacement: (choice) => { setOptions(withChoice(options, choice)); edit.pivotRefresh(); },
+    onRevealPivot: () => { void revealPivot(); },
+    onRevealPlacement: () => revealPlacement(),
+    onEditBudgets: () => { const d = document.getElementById('budgets-dialog') as HTMLDialogElement | null; if (d && !d.open) d.showModal(); },
     onAdvancedToggle: (open) => { advancedOpen = open; render(); },
     onMax: (textureIndex, raw) => {
       inputs.set(textureIndex, raw);
@@ -264,25 +619,12 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
       const button = body.querySelector<HTMLButtonElement>('#opt-preview');
       if (button) { button.disabled = !preview.enabled; if (preview.why && !preview.enabled) button.title = preview.why; else button.removeAttribute('title'); }
     },
-    onPreview: () => {
-      const p = prepare();
-      const s = controller.getState();
-      if (!p || s.status !== 'ready') return;
-      if (!stripActions(stripState()).preview.enabled) return;
-      const perTexture = resize.status === 'ok' ? perTextureMax(p.rows, options) : new Map<number, number>();
-      downloadStarted = false;
-      pendingFocus = 'start';
-      // Budget mode: cleanup first, then at most three smaller preset resolutions down to the accepted floor, each from the
-      // original. Without a working resizer only the cleanup attempt is planned.
-      const b = options.budget;
-      const plan = b?.enabled && b.maxBytes !== null ? { targetBytes: b.maxBytes, candidates: planBudgetCandidates(p.rows, resize.status === 'ok' ? b.floor : 'keep'), floor: resize.status === 'ok' ? b.floor : 'keep' as const } : undefined;
-      const started = session.start({ fileName: s.fileName, bytes: s.buffer, dedup: options.dedup, prune: options.prune, rows: p.rows, perTexture: plan ? new Map() : perTexture, imageBytes: p.imageBytes, estimates: p.estimates, ...(plan ? { plan } : {}) });
-      if (started.started) copyKey = optionsKey(options);
-      render();
-    },
-    onCancel: () => { pendingFocus = 'cancel'; session.cancel(); render(); },
-    onDiscard: () => { pendingFocus = 'discard'; copyKey = null; downloadStarted = false; session.discard(); render(); },
-    onVariant: (variant: PreviewVariant) => { controller.setVariant(variant); deps.onVariantChange(); render(); },
+    onPreview: () => startRun(null),
+    onCancel: () => { pendingFocus = 'cancel'; void edit.discard(); session.cancel(); render(); },
+    onEditDetail: () => { void edit.enter(); },
+    onClearEdited: () => { const { perMesh: _gone, uv: _uv, ...rest } = options; uvOps = []; setOptions(rest); },
+    onDiscard: () => { pendingFocus = 'discard'; copyRecord = null; copyKey = null; downloadStarted = false; session.discard(); render(); },
+    onVariant: (variant: PreviewVariant) => { downloadStarted = false; controller.setVariant(variant); deps.onVariantChange(); render(); },
     onDownload: () => {
       // Re-checked here so no path can bypass the model: staleness and the gate, then the session checks again.
       const state = stripState();
@@ -313,7 +655,7 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
   };
 
   // Commit (blur or Enter) of a size field re-renders so the estimate and notes follow the value.
-  body.addEventListener('change', (event) => { const id = (event.target as HTMLElement).id ?? ''; if (id.startsWith('opt-max-') || id === 'opt-budget-max') render(); });
+  body.addEventListener('change', (event) => { const id = (event.target as HTMLElement).id ?? ''; if (id.startsWith('opt-max-')) render(); });
 
   let lastStatus = session.getState().status;
   session.subscribe((state) => {
@@ -323,7 +665,16 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
         pendingFocus = 'finish';
         // A verified copy is shown at once, from the same camera; a rejected one is not put on screen.
         const v = state.result.verification;
-        if (v.gate.allowed && v.outputValid && v.previewAttached) controller.setVariant('optimized');
+        if (v.gate.allowed && v.outputValid && v.previewAttached) {
+          // The verified run replaces the record, the attached copy and the shown version in one step (R17.9).
+          const attachedCopy = controller.getOptimized();
+          if (runRequest) {
+            const request: RunRequest = { ...runRequest, perTexture: capsOf(state.result.images) };
+            copyRecord = replaceAfterVerified(copyRecord, { request, report: state.result.report, output: { bytes: attachedCopy?.buffer ?? ownBytes(state.result.output), fileBytes: state.result.report.compression ? ownBytes(state.result.output) : null, verification: v } }, true);
+          }
+          controller.setVariant('optimized');
+          if (runRequest?.placement) deps.reframe?.();
+        } else restoreCopy(); // a rejected run never replaces the last valid copy (R17.10)
       } else if (lastStatus === 'running' && pendingFocus === null) pendingFocus = state.status === 'cancelled' ? 'cancel' : 'finish';
       lastStatus = state.status;
     }
@@ -331,11 +682,14 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
     render();
   });
   controller.subscribe((s) => {
-    if (s.status === 'loading') { inputs = new Map(); errors = new Map(); prepared = null; cachedEstimate = null; copyKey = null; downloadStarted = false; copyBreakdown = null; options = { ...options, overrides: new Map() }; }
+    if (s.status === 'loading') { edit.reset(); syncEditTab(); copyRecord = null; runRequest = null; runBaseline = null; editSource = null; pendingEdit = null; lastRunUv = undefined; inputs = new Map(); errors = new Map(); prepared = null; cachedEstimate = null; copyKey = null; downloadStarted = false; copyBreakdown = null; const { placement: _gone, perMesh: _edits, uv: _uv, ...rest } = options; uvOps = []; options = { ...rest, overrides: new Map() }; }
     if (s.status === 'ready') void probeResize();
     render();
   });
-  analysis.subscribe(() => render());
+  // The analysis starting again (or failing) ends Edit mode: its numbers belong to the analysis that is gone.
+  analysis.subscribe((a) => { if (a.status !== 'done' && edit.isOpen()) void edit.discard(); render(); });
+  // A profile change moves the lowest allowed resolution to that profile's default, unless the user chose one.
+  subscribeDestination((d) => { if (!floorTouched) { floorLoweredFrom = undefined; options = { ...options, floor: profileOfDestination(d).floorDefault }; syncFloor(); } downloadStarted = false; render(); });
   controller.subscribePreview(() => render());
   render();
 
@@ -343,7 +697,10 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
     (window as unknown as { __optimizeDebug: unknown }).__optimizeDebug = {
       state: () => session.getState().status,
       liveWorkers: () => liveWorkers,
+      editPhase: () => edit.view().phase,
+      previewResults: () => previewResults,
       resizeJobs: () => resizeJobs,
+      encodeJobs: () => encodeJobs,
       liveUrls: () => session.stats.liveUrls,
       resource: () => session.stats.liveResources,
       resize: () => resize.status,
@@ -359,15 +716,63 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
     };
   }
   /**
-   * Shows the resize settings: scrolls the strip into view, opens Advanced only when the preset dropdown is unavailable
-   * (so the per-texture sizes are the way to resize), and focuses the Resize dropdown (or the status when it is disabled).
+   * Shows the resize settings: scrolls the strip into view, always opens Advanced (where the lowest-resolution select
+   * lives), and focuses that select (or the status when it is disabled).
    */
   function revealResize(): void {
     strip.scrollIntoView({ block: 'nearest' });
-    if (deriveStripModel(stripState()).resize.disabled) advancedOpen = true;
+    advancedOpen = true; // the floor select lives in Advanced, which is closed until opened
     pendingFocus = 'resize-options';
     render();
   }
 
-  return { session, render, revealResize };
+  /** Opens the editor if needed and expands its pivot group (the floor hint's button; it never applies anything). */
+  async function revealPivot(): Promise<void> {
+    if (!edit.isOpen()) await edit.enter();
+    const group = document.getElementById('pivot-details') as HTMLDetailsElement | null;
+    if (!group) return;
+    group.open = true;
+    group.querySelector<HTMLElement>('summary')?.focus();
+  }
+
+  /** Opens Advanced and focuses the placement control (the first one that applies). */
+  function revealPlacement(): void {
+    strip.scrollIntoView({ block: 'nearest' });
+    advancedOpen = true;
+    pendingFocus = 'placement-options';
+    render();
+  }
+
+  /** The verified copy the session holds (its bytes and measurements), or null when there is none or it failed verification. */
+  function currentCopy(): CurrentCopy | null {
+    const r = session.currentResult();
+    return r && r.verification.gate.allowed && r.verification.outputValid ? { measurements: r.verification.measurements ?? null, output: r.output } : null;
+  }
+
+  /** The verified copy for the JSON report: its size, proof of preservation and "What was done" lines; null when none or the options changed since. */
+  function copyForReport(): ReportCopy | null {
+    const r = session.currentResult();
+    if (!currentCopy() || !r) return null;
+    const state = stripState();
+    const original = controller.getState();
+    const shown = deriveStripModel(state).result;
+    if (!shown || shown.proof.length === 0) return null;
+    return {
+      fileName: r.fileName, bytes: r.output.byteLength, originalBytes: original.status === 'ready' ? original.fileSize : null,
+      verdict: state.verdicts?.copy?.status ?? null,
+      ...(state.verdicts?.copy ? { result: reportResultFor(state.verdicts.copy, destinationLabel(currentDestination()), 'Verified copy', r.verification.measurements?.validator ?? null) } : {}),
+      proof: shown.proof.map((p) => ({ id: p.id, status: p.status })),
+      changes: shown.explain,
+    };
+  }
+
+  /** The view mode changed: the editor shows that mode's section and keeps every unapplied change. */
+  function setViewMode(mode: ViewMode): void {
+    shownMode = mode;
+    edit.setMode(mode);
+    if (dock.isOpen()) { dock.setViewMode(mode, edit.view()); pushUv(); }
+    render();
+  }
+
+  return { session, render, revealResize, currentCopy, copyForReport, setViewMode, previewForInspector, subscribePreviewNumbers };
 }

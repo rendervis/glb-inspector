@@ -59,7 +59,7 @@ button, input { font: inherit; color: inherit; }
 /* ---- optimize strip: a compact bottom row, never taller than the budget; extra content scrolls inside it ---- */
 .strip { --strip-max: calc(2.75rem + clamp(8rem, 28dvh, 18rem)); display: flex; flex-direction: column; max-height: var(--strip-max); grid-area: strip; min-width: 0; margin: 0 .75rem .75rem; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-card); }
 .strip[hidden] { display: none; }
-.strip__body { max-height: var(--strip-max); min-height: 0; overflow: auto; overscroll-behavior: contain; padding: .6rem .9rem; }
+.strip__body { position: relative; max-height: var(--strip-max); min-height: 0; overflow: auto; overscroll-behavior: contain; padding: .6rem .9rem; }
 .strip__main { display: grid; gap: .75rem 1.5rem; grid-template-columns: minmax(0, 1fr); align-items: start; }
 @media (min-width: 900px) { .strip__main { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.2fr) minmax(0, 1fr); } }
 .strip__col { min-width: 0; }
@@ -107,7 +107,7 @@ button, input { font: inherit; color: inherit; }
 .file-chip { display: flex; align-items: center; gap: .45rem; flex: 0 1 22rem; min-width: 8rem; padding: .2rem .65rem; border: 1px solid var(--header-line); border-radius: 999px; background: var(--header-2); color: var(--header-ink); }
 .file-chip[hidden] { display: none; }
 /* Decorative header art: a bounded slot, shown only when there is room so the real controls are never squeezed. */
-@media (min-width: 900px) {
+@media (min-width: 1025px) {
   .topbar { flex-wrap: nowrap; }
   .brand, .local-badge, .topbar__actions { flex: none; white-space: nowrap; }
   .topbar__actions { flex-wrap: nowrap; }
@@ -136,11 +136,18 @@ button, input { font: inherit; color: inherit; }
 
 .menu { position: relative; }
 .menu[open] > summary { border-color: var(--violet); }
-.menu__panel { position: absolute; right: 0; top: calc(100% + .35rem); z-index: 30; width: 20rem; max-width: 86vw; padding: .35rem; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 10px 30px rgba(33, 29, 39, .18); }
-.menu__item { display: flex; flex-direction: column; align-items: flex-start; width: 100%; padding: .5rem .65rem; background: none; border: 0; border-radius: 6px; text-align: left; cursor: pointer; font-weight: 650; }
+.menu__panel { position: fixed; right: .5rem; top: 3.5rem; z-index: 30; width: 20rem; max-width: calc(100vw - 1rem); max-height: calc(100dvh - 4rem); overflow-y: auto; overscroll-behavior: contain; padding: .35rem; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 10px 30px rgba(33, 29, 39, .18); }
+.menu__item { display: flex; flex-direction: column; align-items: flex-start; width: 100%; padding: .5rem .65rem; background: var(--panel); color: var(--ink); border: 0; border-radius: 6px; text-align: left; cursor: pointer; font-weight: 650; }
 .menu__item span { font-weight: 400; color: var(--muted); font-size: .85rem; }
-.menu__item:hover { background: var(--violet-bg); }
-
+.menu__item:hover { background: var(--violet-bg); color: var(--ink); }
+.menu__item:hover span { color: var(--muted); }
+.menu__item:focus-visible { background: var(--violet-bg); color: var(--ink); }
+.menu__item:focus-visible span { color: var(--muted); }
+.menu__item[aria-current="true"], .menu__item.is-current { background: var(--violet); color: #fff; }
+.menu__item[aria-current="true"] span, .menu__item.is-current span { color: #fff; }
+.menu__item { position: relative; }
+.menu__mark { position: absolute; top: .5rem; right: .65rem; font-weight: 700; color: inherit; }
+.menu__item:disabled, .menu__item[aria-disabled="true"] { background: var(--panel); color: var(--muted); cursor: not-allowed; }
 /* ---- summary strip ---- */
 .summary { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .5rem; padding: .55rem 1rem; }
 .summary__empty { color: var(--muted); font-size: .92rem; }
@@ -159,7 +166,7 @@ button, input { font: inherit; color: inherit; }
 .chip-stat--busy .chip-stat__dot { background: var(--violet); }
 
 /* ---- workspace ---- */
-.workspace { display: grid; grid-template-columns: minmax(13rem, 17rem) minmax(0, 1fr) minmax(21rem, 27rem); gap: .75rem; padding: 0 .75rem .75rem; min-height: 0; min-width: 0; }
+.workspace { display: grid; grid-template-columns: clamp(10rem, 16vw, 17rem) minmax(0, 1fr) clamp(18rem, 27vw, 27rem); gap: .75rem; padding: 0 .75rem .75rem; min-height: 0; min-width: 0; }
 .panel { display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; contain: layout paint; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-card); }
 .panel__head { display: flex; align-items: baseline; justify-content: space-between; padding: .7rem .9rem .3rem; }
 .panel__head h2 { font-size: 1.05rem; }
@@ -180,7 +187,7 @@ button, input { font: inherit; color: inherit; }
 .count { display: inline-block; min-width: 1.4rem; padding: 0 .4rem; margin-left: .35rem; background: var(--panel-2); border: 1px solid var(--line); border-radius: 999px; font-size: .78rem; font-weight: 650; text-align: center; color: var(--muted); }
 
 /* ---- viewer ---- */
-.viewer-pane { position: relative; min-height: 15rem; min-width: 0; overflow: hidden; border: 1px solid #3a3842; border-radius: var(--radius); background: radial-gradient(120% 90% at 50% 20%, #2a2a30, #1e1e22); box-shadow: var(--shadow-card); }
+.viewer-pane { position: relative; display: flex; flex-direction: column; min-height: 15rem; min-width: 0; overflow: hidden; border: 1px solid #3a3842; border-radius: var(--radius); background: radial-gradient(120% 90% at 50% 20%, #2a2a30, #1e1e22); box-shadow: var(--shadow-card); }
 .viewer-canvas { position: absolute; inset: 0; }
 .viewer-canvas canvas { display: block; }
 .bounds-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
@@ -197,6 +204,8 @@ button, input { font: inherit; color: inherit; }
 .view-mode:disabled { opacity: .45; cursor: not-allowed; }
 .mode-hint { position: absolute; top: 3.8rem; left: 50%; transform: translateX(-50%); max-width: min(34rem, calc(100% - 2rem)); padding: .3rem .7rem; background: rgba(32, 33, 40, .82); color: #e7e1f3; border-radius: 8px; font-size: .82rem; text-align: center; }
 .mode-hint:empty { display: none; }
+/* The "Edit preview, not verified" label sits at the top left; the hint moves below it instead of under it. */
+.viewer-pane:has(.variant-label:not([hidden])) .mode-hint { top: 6.4rem; }
 .viewport-actions { position: absolute; left: .75rem; right: .75rem; bottom: .75rem; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .toggle { display: inline-flex; align-items: center; gap: .4rem; margin-left: auto; padding: .35rem .7rem; background: rgba(32, 33, 40, .82); color: #f3eefb; border-radius: 8px; font-size: .88rem; }
 .axis-gizmo { position: absolute; left: .75rem; bottom: 6.5rem; width: 64px; height: 64px; pointer-events: none; overflow: visible; }
@@ -312,10 +321,8 @@ button, input { font: inherit; color: inherit; }
 .mobile-tabs { display: none; }
 
 /* ---- smaller screens: tabs instead of three columns, so the viewer never shrinks into a sliver ---- */
-@media (max-width: 1180px) {
-  .workspace { grid-template-columns: minmax(12rem, 14rem) minmax(0, 1fr) minmax(19rem, 22rem); }
-}
-@media (max-width: 899px) {
+/* One breakpoint: 1024 px and narrower shows one panel at a time (Narrow_Layout); wider shows three columns with a viewer of at least 480 px. */
+@media (max-width: 1024px) {
   .app { height: auto; min-height: 100dvh; }
   .strip, .strip__body { max-height: none; }
   .panel { contain: none; }
@@ -324,9 +331,13 @@ button, input { font: inherit; color: inherit; }
   .file-chip { flex: 1 1 100%; order: 3; }
   .topbar__actions { margin-left: 0; width: 100%; flex-wrap: nowrap; gap: .35rem; }
   .topbar__actions .btn { flex: 1; padding: .25rem .5rem; font-size: .88rem; }
-  .menu { flex: 1; display: flex; }
+  /* One line for the Export label ("Export unavailable (preview)" while editing): a wrapped label would grow the header and move the page. */
+  .topbar__actions #export-btn { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: center; line-height: calc(2.5rem - .5rem - 2px); }
+  .menu { flex: 1; display: flex; min-width: 0; }
+  .topbar__actions > * { min-width: 0; }
+  .topbar { max-width: 100%; box-sizing: border-box; }
   .menu > summary { flex: 1; }
-  .summary { flex-wrap: nowrap; overflow-x: auto; padding: .4rem .75rem; scrollbar-width: thin; }
+  .summary { flex-wrap: wrap; overflow-x: visible; padding: .4rem .75rem; gap: .35rem; }
   .chip-stat { flex: none; padding: .2rem .6rem; }
   .view-mode { padding: .1rem .5rem; font-size: .82rem; }
   .view-modes { padding: .15rem; gap: .1rem; }
@@ -336,7 +347,7 @@ button, input { font: inherit; color: inherit; }
   .workspace { display: block; padding-bottom: .75rem; }
   .workspace > * { display: none; }
   .workspace[data-mobile-tab="objects"] > .panel--objects, .workspace[data-mobile-tab="inspector"] > .panel--inspector { display: flex; min-height: 60vh; }
-  .workspace[data-mobile-tab="viewer"] > .viewer-pane { display: block; height: 72dvh; min-height: 26rem; }
+  .workspace[data-mobile-tab="viewer"] > .viewer-pane { display: flex; height: 72dvh; min-height: 26rem; }
   .viewport-actions .toggle { margin-left: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -413,3 +424,93 @@ select, input[type=number], input[type=search] { font: inherit; color: var(--ink
 .strip__table th:first-child { width: 29%; }
 .strip__table th:nth-child(2) { width: 22%; }
 @media (max-width: 899px) { .strip__table .strip__change { display: block; } }
+.dialog__field select { min-height: 2.5rem; padding: .25rem .7rem; background: var(--panel-2); border: 1px solid #cfc4b3; border-radius: 8px; }
+.field-origin { color: var(--muted); font-size: .8rem; }
+.field-origin:empty { display: none; }
+.dialog__rules-title { font-size: .95rem; margin: .5rem 0 .25rem; }
+.rule-list { list-style: none; margin: 0 0 .75rem; padding: 0; max-height: 14rem; overflow: auto; font-size: .85rem; }
+.rule-list li { padding: .3rem 0; border-top: 1px solid #e4dccd; }
+.rule-list__meta { color: var(--muted); display: block; }
+
+.verdict { margin: 0 0 .6rem; }
+.verdict__line { margin: 0 0 .3rem; font-weight: 600; }
+.strip__verdict { margin: .2rem 0 .4rem; font-size: .85rem; font-weight: 600; }
+.topbar .btn--primary[aria-disabled="true"] { opacity: 1; background: #4a3b2a; border-color: #4a3b2a; color: #d9cdbd; cursor: not-allowed; }
+.menu__panel--compact { width: 14rem; }
+.strip__edit { margin-top: .75rem; padding: .6rem .75rem; border: 1px solid var(--line); border-radius: 8px; }
+.edit__targets { display: flex; flex-wrap: wrap; gap: .75rem; margin: .35rem 0; }
+.edit__slider { display: flex; align-items: center; gap: .75rem; margin: .35rem 0; }
+.edit__slider input[type="range"] { flex: 1 1 auto; min-width: 8rem; }
+.strip__edit [hidden] { display: none; }
+.menu__panel { overflow-x: hidden; }
+.menu__item, .menu__item span { white-space: normal; overflow-wrap: anywhere; }
+.verdict__dest { margin: 0 0 .3rem; color: var(--muted); font-size: .85rem; }
+.verdict__reasons { margin: 0 0 .4rem; padding-left: 1.1rem; font-size: .85rem; }
+.verdict__reason--advice { color: var(--muted); }
+.verdict__reason-btn { all: unset; cursor: pointer; text-decoration: underline; color: inherit; }
+.verdict__reason-btn:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.verdict__reason-btn:disabled { cursor: not-allowed; text-decoration: none; }
+
+/* ---- editor panel (inside the inspector Edit tab, #panel-edit) ----
+   The Edit tab panel is the inspector's bounded .tabpanel: the controls scroll inside it and the sticky footer keeps Apply and Discard visible. */
+.viewer-stage { position: relative; flex: 1 1 0; min-width: 0; min-height: 12rem; }
+#panel-edit { min-height: 0; min-width: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; padding-bottom: 0; }
+#panel-edit[hidden] { display: none; }
+.editor-panel__footer { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; gap: .5rem; margin: .4rem -.9rem 0; padding: .45rem .9rem; background: var(--panel); border-top: 1px solid var(--line); }
+.editor-panel__header { display: flex; flex-wrap: wrap; align-items: center; gap: .15rem .6rem; margin: 0 0 .25rem; }
+.editor-panel__title { margin: 0; font-size: 1rem; overflow-wrap: anywhere; }
+.editor-panel__badge { padding: .05rem .45rem; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: .75rem; white-space: nowrap; }
+.editor-panel__section { margin: .1rem 0; font-size: .85rem; }
+.editor-panel .edit__slider { margin: .15rem 0; }
+.editor-panel .edit__targets { flex-direction: row; flex-wrap: wrap; gap: .25rem .75rem; margin: .25rem 0; font-size: .85rem; }
+.editor-panel__notes { margin-top: .25rem; }
+.editor-panel label { overflow-wrap: anywhere; }
+/* ---- Pivot panel (inside the Edit tab) ---- */
+.editor-pivot [hidden] { display: none; }
+.editor-pivot { font-size: .85rem; }
+.editor-pivot__details > summary { cursor: pointer; padding: .15rem 0; white-space: normal; overflow: hidden; overflow-wrap: anywhere; max-height: 3.1em; line-height: 1.5; }
+.editor-pivot__group { border: 0; padding: 0; margin: .15rem 0; min-width: 0; }
+.editor-pivot__group > legend { padding: 0; font-size: .75rem; color: var(--muted, inherit); }
+/* Anchor choices: one segmented row. The radio covers its segment (invisible) so a click anywhere on it picks the anchor. */
+.editor-pivot__segments { display: flex; flex-wrap: wrap; gap: 0; margin: .1rem 0; }
+.editor-pivot__choice { position: relative; flex: 1 1 auto; text-align: center; padding: .2rem .2rem; font-size: .74rem; line-height: 1.2; border: 1px solid var(--line); margin-left: -1px; cursor: pointer; white-space: nowrap; background: var(--panel); }
+.editor-pivot__choice:first-of-type { margin-left: 0; border-radius: 6px 0 0 6px; }
+.editor-pivot__choice:last-of-type { border-radius: 0 6px 6px 0; }
+.editor-pivot__choice input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.editor-pivot__choice:has(input:checked) { background: var(--violet); color: #fff; border-color: var(--violet); z-index: 1; }
+.editor-pivot__choice:has(input:focus-visible) { outline: 3px solid var(--violet); outline-offset: 1px; z-index: 2; }
+.editor-pivot__choice:has(input:disabled) { opacity: .55; cursor: not-allowed; }
+.editor-pivot__grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .2rem .5rem; align-items: center; }
+.editor-pivot__field { display: flex; flex-direction: row; align-items: center; gap: .25rem; min-width: 0; }
+.editor-pivot__field input { box-sizing: border-box; flex: 1 1 0; width: 100%; min-width: 0; padding: .15rem .25rem; }
+.editor-pivot .opt-note { margin: .1rem 0; }
+.editor-pivot__line { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.editor-pivot .btn { padding: .2rem .6rem; font-size: .8rem; }
+/* ---- UV mapping panel (inside the Edit tab) ---- */
+.editor-uv [hidden] { display: none; }
+.editor-uv { display: flex; flex-direction: column; gap: .2rem; font-size: .85rem; }
+.editor-uv__grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .2rem .6rem; align-items: end; }
+.editor-uv__field { display: flex; flex-direction: column; justify-content: flex-end; gap: .1rem; min-width: 0; }
+.editor-uv__field input { box-sizing: border-box; width: 100%; min-width: 0; }
+.editor-uv__lock { display: flex; align-items: center; gap: .4rem; }
+.editor-uv .opt-note { margin: .1rem 0; }
+.scope__version { margin: 0 0 .5rem; font-size: .82rem; font-weight: 600; }
+.scope { margin: 0 0 .6rem; padding: .5rem .6rem; border: 1px solid var(--line, #d9d4ea); border-radius: 6px; }
+.scope--object { border-left: 3px solid var(--violet); }
+.scope__title { margin: 0 0 .3rem; font-size: .85rem; }
+.scope__name { margin: 0 0 .3rem; font-weight: 600; overflow-wrap: anywhere; }
+.scope__rows { margin: 0 0 .4rem; display: grid; gap: .2rem; font-size: .82rem; }
+.scope__rows > div { display: grid; grid-template-columns: 6rem 1fr; gap: .4rem; }
+.scope__rows dt { color: var(--muted, #5b5670); }
+.scope__rows dd { margin: 0; overflow-wrap: anywhere; }
+
+/* ---- layout fixes (20.3): wrapped chips; panel header summary ---- */
+.editor-panel__hint { margin: .1rem 0; font-size: .78rem; }
+.editor-panel__summary { flex: 1 1 100%; margin: 0; font-size: .78rem; line-height: 1.3; color: var(--muted); overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; line-clamp: 1; overflow: hidden; }
+@media (max-width: 480px) {
+  /* Six chips in two rows of three, no sideways scroll. */
+  .summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .3rem; }
+  .chip-stat { min-width: 0; gap: .25rem; padding: .2rem .4rem; }
+  .chip-stat__value { font-size: .95rem; }
+  .chip-stat__label { font-size: .74rem; line-height: 1.15; overflow-wrap: anywhere; }
+}

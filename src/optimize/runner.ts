@@ -1,6 +1,6 @@
 // The real worker factory: wraps Worker objects in the small WorkerPort interface the session uses.
 import { AbortedError } from '../safety/abortable';
-import type { ResizeManifest, SemanticReport } from './semantics';
+import type { ExpectedChanges, SemanticReport } from './semantics';
 import type { OptimizeRunner, ResizeReply, ResizeRequest, TransformReply, TransformRequest, WorkerPort } from './protocol';
 
 function wrap<Req, Rep>(worker: Worker): WorkerPort<Req, Rep> {
@@ -26,7 +26,7 @@ export function resizeCapabilityProblem(env: { Worker?: unknown; OffscreenCanvas
 }
 
 /** The semantic comparison in a dedicated worker. Aborting terminates the worker at once, even mid-computation. */
-export function compareInWorker(original: ArrayBuffer, optimized: ArrayBuffer, manifest: ResizeManifest, signal: AbortSignal, onWorker?: (live: 1 | -1) => void): Promise<SemanticReport> {
+export function compareInWorker(original: ArrayBuffer, optimized: ArrayBuffer, expected: ExpectedChanges, signal: AbortSignal, onWorker?: (live: 1 | -1) => void): Promise<SemanticReport> {
   return new Promise<SemanticReport>((resolve, reject) => {
     if (signal.aborted) { reject(new AbortedError()); return; }
     const worker = new Worker(new URL('./semanticsWorker.ts', import.meta.url), { type: 'module' });
@@ -40,6 +40,6 @@ export function compareInWorker(original: ArrayBuffer, optimized: ArrayBuffer, m
       if (event.data.ok) resolve(event.data.report); else reject(new Error(event.data.message));
     };
     worker.onerror = (event) => { finish(); reject(new Error(event.message || 'The comparison worker stopped unexpectedly.')); };
-    worker.postMessage({ original, optimized, manifest }, [original, optimized]);
+    worker.postMessage({ original, optimized, expected }, [original, optimized]);
   });
 }

@@ -14,7 +14,7 @@ describe('optimize fixtures', () => {
     expect(j.materials.map((m) => m.name)).toEqual(['Oak', 'OakCopy', 'Leather', 'Shared', 'Unused']);
     expect(j.images).toHaveLength(3);
   });
-  it.each(['draco', 'nested-unknown-extension', 'webp-image', 'external-uri', 'required-unknown', 'instancing'])('builds a valid container for the unsupported kind %s', (kind) => {
+  it.each(['draco', 'nested-unknown-extension', 'avif-image', 'external-uri', 'required-unknown', 'instancing'])('builds a valid container for the unsupported kind %s', (kind) => {
     expect(parseGlbContainer(toArrayBuffer(buildUnsupportedOptimizeGlb(kind))).ok).toBe(true);
   });
 });

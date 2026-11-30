@@ -143,6 +143,27 @@ describe('one rendered model, owned by the controller', () => {
     await expect(controller.attachOptimized(GOOD, 'x.glb')).rejects.toThrow('no open model');
   });
 
+  it('shownSource() is the Original while it is shown and the copy\'s own buffer while the copy is shown; no slot is added', async () => {
+    const empty = new InspectorController(async () => parsedOf(new Group()));
+    expect(empty.shownSource()).toBeNull();
+    const { controller, next } = await ready([new Group()]);
+    const state = controller.getState();
+    if (state.status !== 'ready') throw new Error('not ready');
+    const shownOriginal = controller.shownSource()!;
+    expect(shownOriginal).toMatchObject({ kind: 'original', variant: 'original', fileName: 'table.glb', fileSize: state.fileSize });
+    expect(shownOriginal.bytes).toBe(state.buffer);
+    next(new Group());
+    const plainCopy = GOOD.slice(0);
+    await controller.attachOptimized(plainCopy, 'table-optimized.glb');
+    expect(controller.shownSource()!.kind).toBe('original'); // attaching does not change what is shown
+    controller.setVariant('optimized');
+    const shownCopy = controller.shownSource()!;
+    expect(shownCopy).toMatchObject({ kind: 'copy', variant: 'optimized', fileName: 'table-optimized.glb', fileSize: plainCopy.byteLength });
+    expect(shownCopy.bytes).toBe(controller.getOptimized()!.buffer);
+    controller.setVariant('original');
+    expect(controller.shownSource()!.bytes).toBe(state.buffer);
+  });
+
   it('setVariant("optimized") is a no-op without a copy', async () => {
     const { controller } = await ready([new Group()]);
     controller.setVariant('optimized');

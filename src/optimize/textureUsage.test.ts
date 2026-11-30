@@ -52,6 +52,13 @@ describe('listTextureRows', () => {
     const r = listTextureRows(json, () => png);
     expect(r.map((x) => x.role)).toEqual(['data', 'data']);
   });
+  it('D9: a texture whose image is named only by EXT_texture_webp still has its image and byte count', () => {
+    const json = { textures: [{ extensions: { EXT_texture_webp: { source: 0 } } }], images: [{ bufferView: 0, mimeType: 'image/webp' }] };
+    const webp = new TextEncoder().encode('RIFF....WEBPVP8 ........................');
+    const [row] = listTextureRows(json, () => webp);
+    expect(row).toMatchObject({ imageIndex: 0, byteLength: webp.byteLength, mimeType: 'image/webp' });
+    expect(groupImages([row!])).toHaveLength(1);
+  });
   it('explains why a texture cannot be resized', () => {
     const json = { textures: [{ source: 0 }, { source: 5 }], images: [{ bufferView: 0, mimeType: 'image/webp' }] };
     const webp = new TextEncoder().encode('RIFF....WEBPVP8 ........................');

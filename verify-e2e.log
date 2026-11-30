@@ -1,0 +1,284 @@
+
+Mode: preview  Browser: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36
+
+PASS  Open: the lounge chair loads and is analysed (state ready, analysis done)
+PASS  Inspect: no errors or warnings; the leg joints are review items, never errors  -> errors 0, warnings 0, review 9
+PASS  Inspect: the hierarchy lists the named parts
+PASS  Keyboard: Tab from Search reaches the tree, and ArrowDown/End/Home move focus without a prior click  -> LoungeChair -> Legs -> BackCushion -> LoungeChair
+PASS  Keyboard: Enter selects the focused part  -> Selected: Node 1 “Legs”
+PASS  Inspect: dimension lines show only the height by default (H 0.821 m)  -> H 0.821 m 
+PASS  Inspect: Width and depth adds W 0.780 m and D 0.736 m  -> H 0.821 m W 0.780 m D 0.736 m 
+PASS  Locate: an intersection review item exists with evidence  -> part-intersection:node=10:node=12
+PASS  Cards: no card is expanded by default, the header is not a button, and Object chips and a Locate button are visible without opening anything
+PASS  Cards: the Details toggle expands the card (aria-expanded, aria-controls body) and reveals the evidence; a second activation collapses it
+PASS  Locate: "Locate object" selects a part named by the finding and labels it  -> Selected: Node 10 “BackFrame” | targets Node 10 “BackFrame”, Node 12 “SeatCushion”
+PASS  Locate: the selected part is highlighted in the viewer  -> 8536 highlighted pixels
+  note: the lounge chair has no winding-consistency card; Inspect normals is covered by verify-browser
+PASS  Destination: Amazon on the lounge chair shows "Needs corrections" (data-result needs-corrections) at the top of Issues  -> {"result":"needs-corrections","label":"Needs corrections","dest":"Destination: Amazon · Original","note":"This result covers only the requirements checked here, from the published rules read on 2026-09-18.","reasons":["Textures at least 2048 px: 1024 × 1024 px (image 0), 512 × 512 px (image 1), 512 × 512 px (image 2), limit 2,048 px [3D model technical requirements, read 2026-09-18]","BaseColor and metallicRoughness textures on every material: Oak (material 0) lacks metallicRoughness, SeatFabric (material 1) lacks metallicRoughness, BackFabric (material 2) lacks metallicRoughness and 1 more, limit baseColor and metallicRoughness textures [3D model technical requirements, read 2026-09-18]","Only extensions from Amazon's list: could not be checked (KHR_texture_transform and KHR_materials_variants are not in the quoted list, so the result is Incomplete check), limit KHR_materials_sheen, KHR_materials_transmission, KHR_materials_clearcoat, KHR_materials_ior, KHR_materials_volume, KHR_draco_mesh_compression, KHR_interactivity [3D model technical requirements, read 2026-09-18]","Advice: Resting on Y=0 and centred at the base: lowest point 0 m, base centre at X 0 m, Z -0.018 m, limit Y=0, centred within 1 cm [3D model technical requirements, read 2026-09-18]"],"buttons":["destination:texture-min-side","destination:required-pbr-maps"],"count":1}
+PASS  Destination: the reasons list is not empty and every reason carries its source and read date or "tool recommendation"  -> ["Textures at least 2048 px: 1024 × 1024 px (image 0), 512 × 512 px (image 1), 512 × 512 px (image 2), limit 2,048 px [3D model technical requirements, read 2026-09-18]","BaseColor and metallicRoughness textures on every material: Oak (material 0) lacks metallicRoughness, SeatFabric (material 1) lacks metallicRoughness, BackFabric (material 2) lacks metallicRoughness and 1 more, limit baseColor and metallicRoughness textures [3D model technical requirements, read 2026-09-18]","Only extensions from Amazon's list: could not be checked (KHR_texture_transform and KHR_materials_variants are not in the quoted list, so the result is Incomplete check), limit KHR_materials_sheen, KHR_materials_transmission, KHR_materials_clearcoat, KHR_materials_ior, KHR_materials_volume, KHR_draco_mesh_compression, KHR_interactivity [3D model technical requirements, read 2026-09-18]","Advice: Resting on Y=0 and centred at the base: lowest point 0 m, base centre at X 0 m, Z -0.018 m, limit Y=0, centred within 1 cm [3D model technical requirements, read 2026-09-18]"]
+PASS  Destination: the scope note names the date the rules were read  -> This result covers only the requirements checked here, from the published rules read on 2026-09-18.
+PASS  Destination: each failed Amazon rule is a finding card and has its reason in the verdict list; one verdict block only  -> 3 cards, 4 reasons
+PASS  Destination: Issues does not contain the old "final decision" disclaimer
+PASS  Destination: the reasons that name an object (failed texture or material rules) are buttons, others are plain text  -> ["destination:texture-min-side","destination:required-pbr-maps"]
+PASS  Destination: clicking a reason button opens its finding card and selects an object in the viewer  -> destination:texture-min-side | {"open":true,"sel":"Selected: Image 0 “oak_albedo”"}
+PASS  Destination: Shopify gives the label that follows from its reasons (no required reason -> "Meets the checked requirements")  -> {"result":"meets","label":"Meets the checked requirements","dest":"Destination: Shopify · Original","note":"This result covers only the requirements checked here, from the published rules read on 2026-11-19.","reasons":["Advice: Origin centred at the base: lowest point 0 m, base centre at X 0 m, Z -0.018 m, limit Y=0, centred within 1 cm [3D modeling checklist for Partners, read 2026-11-19]"],"buttons":[],"count":1}
+PASS  Destination: Web and mobile AR gives the label that follows from its reasons (meets / incomplete / needs corrections)  -> {"result":"meets","label":"Meets the checked requirements","dest":"Destination: Web and mobile AR · Original","note":"This result covers only the requirements checked here, from this tool’s recommendations.","reasons":[],"buttons":[],"count":1}
+  note: lounge chair on Web and mobile AR -> Meets the checked requirements; on Shopify -> Meets the checked requirements
+PASS  Destination: editing a budget relabels it "Custom (based on Amazon)" and a result is still shown  -> Custom (based on Amazon) | Needs corrections
+PASS  Destination: switching back to Custom removes the destination group and the verdict line  -> Custom
+PASS  Destination: Custom shows no result block
+PASS  Strip: visible without opening anything, Advanced collapsed
+PASS  Strip: the main column shows the read-only "Textures: at most N px (Budgets)" line and no floor select (it is in Advanced)
+PASS  Create: disabled until an effective change is chosen, with an explanation
+PASS  Create: a maximum above the current size does not enable Create
+PASS  Create: enabled once the plan really changes something, and the estimate (marked "~") already shows a smaller file  -> ~-60.4%
+PASS  Breakdown: file size, unique embedded images and "Other model data" are shown before the run, and images + other equal the file size  -> total=830.0 KiB images=806.2 KiB other=23.8 KiB
+PASS  Estimate: labelled "Estimated ...", changed values carry "~", and a visible note says the real result is measured when the copy is created  -> ~329.0 KiB ~-60.4%
+PASS  Create: "Copy ready — previewing optimized model" appears only after verification, and the copy is on screen  -> Copy ready — previewing optimized model
+PASS  Context: while the copy is chosen the inspector says it shows the optimized copy and Export reads "Export copy report"  -> Export copy report
+PASS  Compare: exactly one model rendered, the camera was not moved by the comparison
+measured file size row: {"id":"bytes","original":"830.0 KiB","optimized":"445.4 KiB"}, strip change -46.3%
+PASS  Compare: measured before/after rows (column "Optimized", none an estimate), a smaller file size with its change percent, preserved identities  -> {"id":"bytes","original":"830.0 KiB","optimized":"445.4 KiB"} -46.3%
+PASS  Result: the dominant line is "Original size → Optimized size · X% smaller" with the measured sizes  -> 830.0 KiB → 445.4 KiB · 46.3% smaller
+PASS  Proof: parts, material slots, variants, geometry and validator are each "preserved", derived from the real verification  -> parts:preserved,materials:preserved,variants:preserved,geometry:preserved,validator:preserved
+PASS  Layout 1440x900: the measured table does not overlap the actions, the status or the proof  -> []
+PASS  Layout 1440x900: no figure of the measured table is cut off  -> []
+PASS  Compare: the seat and back fabric slots are still separate (equal values are not merged)
+PASS  Compare: "Original preserved" badge, Original/Optimized toggle, Download and Discard are in the always-visible strip
+PASS  Responsiveness: the main thread had no long task over 1.5 s during the whole preview-and-verify run  -> longest task 88 ms, whole run 428 ms (software rendering)
+PASS  Compare: the Original shows from the same camera (position, target, zoom, fov) as the Optimized copy
+PASS  Context: with the Original chosen the labels return to normal
+PASS  Compare: switching to Original keeps the copy and its controls
+PASS  Download: says "Download started" (it cannot know the file was saved), with the distinct file name  -> Download started: lounge-chair-optimized.glb. The copy was made in this browser and was not uploaded.
+PASS  Download: the strip status says "Download started" and the "Original preserved" badge is still shown  -> Download started
+PASS  Download: the bytes are a smaller GLB with a distinct name  -> lounge-chair-optimized.glb 456048 bytes
+downloaded lounge-chair-optimized.glb 456048 bytes (previous expectation 468916)
+PASS  Download: the file size equals the measured optimized size the strip showed  -> 445.4 KiB vs 456048
+PASS  Reopen: the exported GLB loads, is re-inspected, and has no errors or warnings
+PASS  Reopen: opening another file removed the previous copy, its URLs and workers  -> 0,0,0,1
+PASS  Repeat: three creations in a row end with one verified copy on screen and nothing left over  -> 0,0,0,1
+PASS  Repeat: the latest copy is the one shown (oak at 128 px)  -> 1024 × 1024 to 128 × 128, 668.0 KiB to 27.2 KiB
+PASS  Verdict: the strip shows "Original: <label> → Copy: <label>" with the three-state labels after the copy is made  -> Original: Needs corrections → Copy: Needs corrections
+PASS  Inspector: the context line follows Original / Optimized ("Showing data for: ...")  -> Showing data for: Optimized copy | Showing data for: Original file
+PASS  Inspector: the Textures tab shows the copy's textures (none above 512 px) and the original's (a 1024 × 1024 one)  -> copy has 512: true, copy has 1024: false, original has 1024: true
+PASS  Locate on the copy: selects an item of the copy or says "This item is not in the optimized copy."  -> Selected: Image 0 “oak_albedo” | 
+PASS  Verdict: the Issues panel of the copy shows one of the three labels and no "final decision" text  -> {"result":"needs-corrections","label":"Needs corrections","dest":"Destination: Amazon · Verified copy","note":"This result covers only the requirements checked here, from the published rules read on 2026-09-18.","reasons":["Textures at least 2048 px: 128 × 128 px (image 0), 512 × 512 px (image 1), 512 × 512 px (image 2), limit 2,048 px [3D model technical requirements, read 2026-09-18]","BaseColor and metallicRoughness textures on every material: Oak (material 0) lacks metallicRoughness, SeatFabric (material 1) lacks metallicRoughness, BackFabric (material 2) lacks metallicRoughness and 1 more, limit baseColor and metallicRoughness textures [3D model technical requirements, read 2026-09-18]","Only extensions from Amazon's list: could not be checked (KHR_texture_transform and KHR_materials_variants are not in the quoted list, so the result is Incomplete check), limit KHR_materials_sheen, KHR_materials_transmission, KHR_materials_clearcoat, KHR_materials_ior, KHR_materials_volume, KHR_draco_mesh_compression, KHR_interactivity [3D model technical requirements, read 2026-09-18]","Advice: Resting on Y=0 and centred at the base: lowest point 0 m, base centre at X 0 m, Z -0.018 m, limit Y=0, centred within 1 cm [3D model technical requirements, read 2026-09-18]"],"buttons":["destination:texture-min-side","destination:required-pbr-maps"],"count":1}
+PASS  Export HTML: a printable report that starts with "<!doctype html", has no "<script", names the file and states the verdict  -> lounge-chair-optimized.inspection.html | verdict "Needs corrections" | <!doctype html>
+<html lang="en
+PASS  Export JSON: schemaVersion 3 with the destination, the verdict, result.label equal to the screen label, and the copy  -> lounge-chair-optimized.inspection.json schemaVersion 3
+PASS  Budget: the strip names the target "from Budgets" and "Lowest allowed texture resolution", warns that resolution loses detail, and has no max-size field, checkbox or plain resolution select
+PASS  Budget (reached by resizing): cleanup alone was not enough, the first verified copy under 0.5 MiB was kept, and the target is stated as met  -> Target 512.0 KiB met | 456048 bytes
+PASS  Budget: it stopped at the first acceptable candidate and nothing is left over (one copy on screen, no workers)  -> 0,0,1,1
+PASS  Budget (met without resizing): the 2 MiB target is met by cleanup alone; no texture was resized  -> Target 2.00 MiB met | What was done
+Ghost data removed (data nothing in the file refers to): 38 data blocks.
+Identical data payloads are stored once. Materials, meshes and parts stay
+PASS  Budget (impossible target): the target is stated as NOT met, the smallest verified copy is shown with its measured saving, and the limit is explained  -> Target 51.2 KiB not met. This is the smallest verified copy that was made. | 830.0 KiB → 445.4 KiB · 46.3% smaller
+PASS  Budget (impossible target): geometry reduction is NOT claimed as the reason (Other model data is small here)  -> What was done
+Ghost data removed (data nothing in the file refers to): 38 data blocks.
+Identical data payloads are stored once. Materials, meshes and parts stay separate.
+Image 0 (Oak) resized 1024 × 1024 to 512 × 512, 6
+PASS  Closing: cleanup alone (resolution kept) downloads a smaller verified GLB, and the file on disk is byte-identical to the download  -> 835464 bytes
+PASS  Closing: the downloaded file is re-opened exactly as saved (name and size shown)  -> lounge-chair-cleaned.glb
+PASS  Closing F1: with an already-clean file, a 1 MiB target and 512 px allowed, Create is available
+PASS  Closing F1: the original is kept ("Original already meets the target"); no copy, no texture resized  -> unchanged | Original already meets the target | Original already meets the target (1.00 MiB)
+PASS  Closing F1: no resize job was ever sent to a worker, and nothing is left running  -> resize jobs before 7, after 7
+PASS  Closing F1: the explanation says no detail was lost and why the cleanup copy was not used  -> What was done
+Original already meets the target (1.00 MiB). Nothing was resized, so no texture detail was lost.
+Attempt 1, Cleanup only (texture resolution kept): no change: Nothing unused or duplicated was found.
+PASS  Closing F1: the viewer still shows the one original model
+PASS  Closing F2: cleanup off + a budget that allows resizing: Create is available
+PASS  Closing F2: with cleanup off the first attempt is the resize (no cleanup attempt, no "Cleanup" label), it is verified, the target is met  -> Target 512.0 KiB met | 468916 bytes
+PASS  Closing F2: cleanup was NOT silently switched back on (both switches still off, ghost-data text says so)  -> Cleanup is off: nothing is removed or shared. Only a texture resolution the budgets allow can change the file. Parts, materials, variants, names and animations are kept.
+PASS  Closing F2: the preservation proof of that copy is derived from the real comparison (all preserved)
+PASS  Closing F2: cleanup off and the original already meets every budget: Create is disabled with that reason and nothing is resized  -> The original already meets every budget and cleanup is off, so there is nothing to change. Switch a cleanup option on in Advanced.
+PASS  Closing F2: cleanup off and resizing not allowed: Create is disabled and the reason names both  -> Cleanup is off and resizing is not allowed, so there is nothing to change. Switch a cleanup option on in Advanced, or allow a lower texture resolution.
+PASS  Closing F2: cleanup off and every texture already at the lowest allowed resolution: disabled, with that reason
+PASS  Closing F4: a target missed because every texture is already at the allowed resolution says exactly that, and does not blame geometry  -> What was done
+Ghost data removed (data nothing in the file refers to): 38 data blocks.
+Identical data payloads are stored once. Materials, meshes and parts stay separate.
+Attempt 1, Cleanup only (texture resolution kept): verified, 815.9 KiB.
+Target 51.2 KiB not met.
+Every texture is already at or b
+PASS  Edit budgets: the button opens the Budgets dialog
+PASS  Target line: picking Shopify shows "Target: 4.00 MiB from Budgets (Shopify)"  -> Target: 4.00 MiB from Budgets (Shopify) Edit budgets
+PASS  Encode: with "Store textures in a smaller format" off nothing is re-encoded (no encode job was sent)  -> encode jobs 0 -> 0
+PASS  Encode: the switch is on and Create is available
+PASS  Encode (Web and mobile AR): the verified copy is smaller than the cleanup-only copy  -> 835464 -> 46316
+PASS  Encode (Web and mobile AR): encode jobs were sent, and the proof still reads all preserved  -> encode jobs 0 -> 3
+PASS  Encode (Web and mobile AR): the Advanced textures table shows, for every texture, a format change (PNG ... → JPEG/WebP ...) or a kept reason  -> ["PNG 668.0 KiB → WebP 30.0 KiB, mean error 2.1","PNG 134.5 KiB → WebP 1.7 KiB, mean error 2.3","Kept original: no smaller encoding within tolerance"]
+PASS  Encode: the downloaded file reopens with 0 validator errors  -> errors 0
+PASS  Encode (Amazon): the result texts never mention WebP and the copy has no EXT_texture_webp  -> copy 87944 bytes | 830.0 KiB → 85.9 KiB · 89.7% smaller What was done
+Ghost data removed (data nothing in the file refers to): 38 data blocks.
+Identical data payloads are stored o
+PASS  Compress (Draco): the verified copy is smaller than the uncompressed copy and the proof reads preserved (geometry preserved; variants may not apply)  -> 12957228 -> 556980 | parts:preserved,materials:preserved,variants:not-applicable,geometry:preserved,validator:preserved
+PASS  Compress (Draco): the download uses KHR_draco_mesh_compression
+PASS  Compress (Draco): the file written for reopening is byte-identical to the download
+PASS  Compress (Draco): reopened, the inspector shows the info finding "Geometry is stored compressed (Draco)" and 0 validator errors  -> errors 0 | InfoGeometry is stored compressedObjectWhole fileExplanationGeometry is stored compressed (Draco); it was decoded here f
+PASS  Compress (Draco): the reopened file renders in the viewer  -> non-background pixels=54784
+PASS  Compress (Draco): the same materials and variants as the uncompressed copy  -> 2 shown, 2 vs 2 in the files
+PASS  Compress (Meshopt): the verified copy is smaller than the uncompressed copy and the proof reads preserved (geometry preserved; variants may not apply)  -> 12957228 -> 2239452 | parts:preserved,materials:preserved,variants:not-applicable,geometry:preserved,validator:preserved
+PASS  Compress (Meshopt): the download uses EXT_meshopt_compression
+PASS  Compress (Meshopt): the file written for reopening is byte-identical to the download
+PASS  Compress (Meshopt): reopened, the inspector shows the info finding "Geometry is stored compressed (Meshopt)" and 0 validator errors  -> errors 0 | InfoGeometry is stored compressedObjectWhole fileExplanationGeometry is stored compressed (Meshopt); it was decoded here
+PASS  Compress (Meshopt): the reopened file renders in the viewer  -> non-background pixels=54784
+PASS  Compress (Meshopt): the same materials and variants as the uncompressed copy  -> 2 shown, 2 vs 2 in the files
+PASS  Compress (not smaller): on the lounge chair Draco is not kept; "What was done" says so and the download has no Draco extension  -> What was done
+Ghost data removed (data nothing in the file refers to): 38 data blocks.
+Identical data payloads are stored once. Materials, meshes and parts stay separate.
+Draco compression did not mak
+PASS  Compress (Shopify): the "Compress geometry" control is absent
+PASS  Compress: no recorded request left the app origin, any draco request is a same-origin .wasm file, and the canary received nothing
+PASS  Compress: compression is back to None for the following sections
+PASS  Placement: the centimetre sample reads as metres (H 74 m)  -> H 74.000 m W 60.000 m D 60.000 m 
+PASS  Placement (Amazon): Issues lists the failing placement rule with the action "Use Place on floor and centre / Fix units"  -> Needs correctionsDestination: Amazon · OriginalBaseColor and metallicRoughness textures on every material: OakWood (material 0) lacks baseColor and metallicRoughness, DarkWood (material 1) lacks baseC
+PASS  Placement (Amazon): the strip says the model is not on the floor  -> This model is not on the floor — see Placement in Advanced. Show placement options
+PASS  Placement (Shopify): the strip line says "not on the floor and not in metres"  -> This model is not on the floor and not in metres — see Placement in Advanced. Show placement options
+PASS  Placement: "Show placement options" opens Advanced and focuses the first placement control  -> opt-place-floor
+PASS  Placement: the units list offers "Centimetres → metres" with the resulting size  -> ["none|No change","0.001|Millimetres → metres: 0.06 × 0.07 × 0.06 m","0.01|Centimetres → metres: 0.60 × 0.74 × 0.60 m","0.0254|Inches → metres: 1.52 × 1.88 × 1.52 m"]
+PASS  Placement: Create makes a verified copy and the proof reads preserved (geometry preserved; variants may not apply)  -> parts:preserved,materials:preserved,variants:not-applicable,geometry:preserved,validator:preserved
+PASS  Placement: the download is a GLB
+PASS  Placement: reopened, the dimensions are in metres (W, H, D in 0.5 to 0.9 m)  -> H 0.740 m W 0.600 m D 0.600 m 
+PASS  Placement: reopened, the placement rules (floor, centre, scale) no longer fail  -> 0 failing | 
+PASS  Placement: reopened, "Resting on Y=0 and centred at the base" passes for Amazon
+PASS  Simplify: the dense sample has more triangles than the budget of 300,000  -> 538794
+PASS  Simplify: the shape-change limit field shows 1 mm
+PASS  Simplify: the result says "Simplified N parts: A → B triangles; largest shape change X mm (limit 1 mm)"  -> What was done
+Ghost data check ran: nothing unreferenced was found.
+Identical data payloads are stored once. Materials, meshes and parts stay separate.
+Simplified 1 part: 538,794 → 35,004 triangles; largest shape change 0.13 mm (limit 1 mm).
+Attempt 1, Cleanup + simplified geometry: verified, 641.3 
+PASS  Simplify: the copy has at most the budgeted triangles, or the "not reached" message is shown  -> ["538,794","→","35,004-93.5%"] notReached=false
+PASS  Simplify: the table reports the same triangle count as the sentence  -> 35004 vs 35,004
+PASS  Simplify: the proof reads preserved (geometry preserved; variants may not apply)  -> parts:preserved,materials:preserved,variants:not-applicable,geometry:preserved,validator:preserved
+PASS  Simplify: the downloaded file reopens with 0 validator errors and the triangle count the strip reported  -> errors 0, triangles 35004 vs 35004
+PASS  Simplify: the reopened simplified file renders in the viewer
+PASS  Edit 1440x900: in Wireframe the entry button says "Reduce triangles"  -> Reduce triangles
+PASS  Edit 1440x900: the canvas, the slider, Apply and Discard are all fully inside the window at once, without scrolling  -> {"win":{"w":1440,"h":900,"sx":0,"sy":0},"viewer-canvas":{"x":257,"y":120,"w":480,"h":459,"r":737,"b":579},"edit-ratio":{"x":754,"y":182,"w":233,"h":16,"r":987,"b":198},"edit-apply":{"x":752,"y":433,"w":72,"h":40,"r":824,"b":473},"edit-discard":{"x":832,"y":433,"w":83,"h":40,"r":916,"b":473},"editor-dock":{"x":737,"y":120,"w":319,"h":459,"r":1056,"b":579},"object-tree":{"x":13,"y":215,"w":230,"h":364,"r":243,"b":579}}
+PASS  Edit 1440x900: the dock and the canvas do not overlap, and the slider is inside the dock  -> {"dk":{"x":737,"y":120,"w":319,"h":459,"r":1056,"b":579},"cv":{"x":257,"y":120,"w":480,"h":459,"r":737,"b":579}}
+PASS  Edit: the viewer says "Edit preview, not verified" and Download is disabled with the reason  -> Edit preview, not verified
+PASS  Edit: "Selected part" is disabled without a selection and the target reads "Whole model"  -> Whole model
+PASS  Edit: the readout starts at the full triangle count (A → A)  -> [538794,538794]
+PASS  Edit: exactly one preview worker is live while the editor is open  -> 1
+PASS  Edit 1440x900: the object tree is reachable (visible)  -> visible
+PASS  Edit 1440x900: selecting a node in the object tree changes the editor target to that part  -> Node 8 “CarvedPanel”
+PASS  Edit 1440x900: moving the slider in steps gives at least 2 preview updates before release  -> 2 updates
+PASS  Edit 1440x900: a reducible part's readout shows fewer triangles for the part and for the whole file  -> {"pTri":[538722,323232],"fTri":[538794,323304]}
+PASS  Edit: selecting TableTop (a 12-triangle cube) targets that part  -> Node 1 “TableTop”
+PASS  Edit: a part that cannot be reduced says so ("This part has 12 triangles; it cannot be reduced further within the limit")  -> This part has 12 triangles; it cannot be reduced further within the limit. · Whole file: 538,794 → 134,752 · Largest shape change 0.08 mm (limit 1.00 mm)
+PASS  Edit 1440x900: the canvas still renders the model after the live updates  -> {"x":257,"y":120,"w":480,"h":459}
+PASS  Edit 1440x900: after the update the model, the slider and the footer are still all in the window  -> {"win":{"w":1440,"h":900,"sx":0,"sy":0},"viewer-canvas":{"x":257,"y":120,"w":480,"h":459,"r":737,"b":579},"edit-ratio":{"x":754,"y":206,"w":241,"h":16,"r":995,"b":222},"edit-apply":{"x":752,"y":465,"w":72,"h":40,"r":824,"b":505},"edit-discard":{"x":832,"y":465,"w":83,"h":40,"r":916,"b":505}}
+PASS  Edit: Normals shows no repair button (inspection only)  -> No normal repair exists in this version.
+PASS  Edit: Material shows "Adjust UV mapping"  -> Adjust UV mapping
+PASS  Edit: "Adjust UV mapping" switches the view to the UV checker
+PASS  Edit 1440x900: Discard closes the dock and leaves no worker  -> 0
+PASS  Edit 1440x900: after Discard the triangle count is the original one  -> [538794,538794]
+PASS  Edit 1280x800: in Wireframe the entry button says "Reduce triangles"  -> Reduce triangles
+PASS  Edit 1280x800: the canvas, the slider, Apply and Discard are all fully inside the window at once, without scrolling  -> {"win":{"w":1280,"h":800,"sx":0,"sy":0},"viewer-canvas":{"x":233,"y":120,"w":714,"h":387,"r":947,"b":507},"edit-ratio":{"x":964,"y":182,"w":234,"h":16,"r":1199,"b":198},"edit-apply":{"x":962,"y":432,"w":72,"h":40,"r":1035,"b":472},"edit-discard":{"x":1043,"y":432,"w":83,"h":40,"r":1126,"b":472},"editor-dock":{"x":947,"y":120,"w":320,"h":387,"r":1267,"b":507},"object-tree":{"x":13,"y":214,"w":206,"h":293,"r":219,"b":507}}
+PASS  Edit 1280x800: the dock and the canvas do not overlap, and the slider is inside the dock  -> {"dk":{"x":947,"y":120,"w":320,"h":387,"r":1267,"b":507},"cv":{"x":233,"y":120,"w":714,"h":387,"r":947,"b":507}}
+PASS  Edit 1280x800: the object tree is reachable (visible)  -> visible
+PASS  Edit 1280x800: selecting a node in the object tree changes the editor target to that part  -> Node 8 “CarvedPanel”
+PASS  Edit 1280x800: moving the slider in steps gives at least 2 preview updates before release  -> 2 updates
+PASS  Edit 1280x800: a reducible part's readout shows fewer triangles for the part and for the whole file  -> {"pTri":[538722,323232],"fTri":[538794,323304]}
+PASS  Edit 1280x800: the canvas still renders the model after the live updates  -> {"x":233,"y":120,"w":714,"h":387}
+PASS  Edit 1280x800: after the update the model, the slider and the footer are still all in the window  -> {"win":{"w":1280,"h":800,"sx":0,"sy":0},"viewer-canvas":{"x":233,"y":120,"w":714,"h":387,"r":947,"b":507},"edit-ratio":{"x":964,"y":206,"w":227,"h":16,"r":1192,"b":222},"edit-apply":{"x":962,"y":460,"w":72,"h":40,"r":1035,"b":500},"edit-discard":{"x":1043,"y":460,"w":83,"h":40,"r":1126,"b":500}}
+PASS  Edit 1280x800: Discard closes the dock and leaves no worker  -> 0
+PASS  Edit 1280x800: after Discard the triangle count is the original one  -> [538794,538794]
+PASS  Edit 1024x600: in Wireframe the entry button says "Reduce triangles"  -> Reduce triangles
+PASS  Edit 1024x600: the canvas, the slider, Apply and Discard are all fully inside the window at once, without scrolling  -> {"win":{"w":1024,"h":600,"sx":0,"sy":0},"viewer-canvas":{"x":249,"y":116,"w":398,"h":236,"r":647,"b":351},"edit-ratio":{"x":265,"y":414,"w":298,"h":16,"r":564,"b":430},"edit-apply":{"x":263,"y":540,"w":72,"h":40,"r":336,"b":580},"edit-discard":{"x":344,"y":540,"w":83,"h":40,"r":427,"b":580},"editor-dock":{"x":249,"y":351,"w":398,"h":236,"r":647,"b":587},"object-tree":{"x":13,"y":210,"w":222,"h":377,"r":235,"b":587}}
+PASS  Edit 1024x600: the dock and the canvas do not overlap, and the slider is inside the dock  -> {"dk":{"x":249,"y":351,"w":398,"h":236,"r":647,"b":587},"cv":{"x":249,"y":116,"w":398,"h":236,"r":647,"b":351}}
+PASS  Edit 1024x600: the object tree is reachable (visible)  -> visible
+PASS  Edit 1024x600: selecting a node in the object tree changes the editor target to that part  -> Node 8 “CarvedPanel”
+PASS  Edit 1024x600: moving the slider in steps gives at least 2 preview updates before release  -> 2 updates
+PASS  Edit 1024x600: a reducible part's readout shows fewer triangles for the part and for the whole file  -> {"pTri":[538722,323232],"fTri":[538794,323304]}
+PASS  Edit 1024x600: the canvas still renders the model after the live updates  -> {"x":249,"y":116,"w":398,"h":236}
+PASS  Edit 1024x600: after the update the model, the slider and the footer are still all in the window  -> {"win":{"w":1024,"h":600,"sx":0,"sy":0},"viewer-canvas":{"x":249,"y":116,"w":398,"h":236,"r":647,"b":351},"edit-ratio":{"x":265,"y":414,"w":306,"h":16,"r":572,"b":430},"edit-apply":{"x":263,"y":540,"w":72,"h":40,"r":336,"b":580},"edit-discard":{"x":344,"y":540,"w":83,"h":40,"r":427,"b":580}}
+PASS  Edit 1024x600: Discard closes the dock and leaves no worker  -> 0
+PASS  Edit 1024x600: after Discard the triangle count is the original one  -> [538794,538794]
+PASS  Edit 390x844: in Wireframe the entry button says "Reduce triangles"  -> Reduce triangles
+PASS  Edit 390x844: the canvas, the slider, Apply and Discard are all fully inside the window at once, without scrolling  -> {"win":{"w":390,"h":844,"sx":0,"sy":0},"viewer-canvas":{"x":13,"y":190,"w":349,"h":303,"r":362,"b":493},"edit-ratio":{"x":29,"y":556,"w":249,"h":16,"r":279,"b":572},"edit-apply":{"x":27,"y":748,"w":72,"h":40,"r":100,"b":788},"edit-discard":{"x":108,"y":748,"w":83,"h":40,"r":191,"b":788},"editor-dock":{"x":13,"y":493,"w":349,"h":303,"r":362,"b":796},"object-tree":{"x":0,"y":0,"w":0,"h":0,"r":0,"b":0}}
+PASS  Edit 390x844: the dock and the canvas do not overlap, and the slider is inside the dock  -> {"dk":{"x":13,"y":493,"w":349,"h":303,"r":362,"b":796},"cv":{"x":13,"y":190,"w":349,"h":303,"r":362,"b":493}}
+PASS  Edit 390x844: the object tree is reachable (objects-tab)  -> objects-tab
+PASS  Edit 390x844: selecting a node in the object tree changes the editor target to that part  -> Node 8 “CarvedPanel”
+PASS  Edit 390x844: moving the slider in steps gives at least 2 preview updates before release  -> 2 updates
+PASS  Edit 390x844: a reducible part's readout shows fewer triangles for the part and for the whole file  -> {"pTri":[538722,323232],"fTri":[538794,323304]}
+PASS  Edit 390x844: the canvas still renders the model after the live updates  -> {"x":13,"y":190,"w":349,"h":303}
+PASS  Edit 390x844: after the update the model, the slider and the footer are still all in the window  -> {"win":{"w":390,"h":844,"sx":0,"sy":0},"viewer-canvas":{"x":13,"y":190,"w":349,"h":303,"r":362,"b":493},"edit-ratio":{"x":29,"y":580,"w":257,"h":16,"r":287,"b":596},"edit-apply":{"x":27,"y":748,"w":72,"h":40,"r":100,"b":788},"edit-discard":{"x":108,"y":748,"w":83,"h":40,"r":191,"b":788}}
+PASS  Edit 390x844: Discard closes the dock and leaves no worker  -> 0
+PASS  Edit: Apply makes a verified copy and "What was done" says "Simplified"  -> What was done
+Ghost data check ran: nothing unreferenced was found.
+Identical data payloads are stored once. Materials, meshes and parts stay separate.
+Simplified 1 part: 538,794 → 161,688 triangles; largest shape change 0.09 mm (limit 1 mm).
+Attempt 1, Cleanup + simplified geometry: verified, 3.73 
+PASS  Edit: the ratios stay visible in Advanced as "Edited detail: N parts" with a Clear button  -> Edited detail: 3 parts Clear
+PASS  Edit: no worker is left after Apply and the run  -> 0
+PASS  UV: the whole model asks for one part first (no part selected)  -> Select one part in the object tree or in the viewer to adjust its UV mapping. UV mapping is set per part, because each part has its own texture size and surface area.
+PASS  UV: a baked atlas part is blocked ("baked") with an "Edit anyway" button; the click enables the controls
+PASS  UV: a material with KHR_texture_transform shows the block reason and the controls stay off  -> KHR_texture_transform is already set on pbrMetallicRoughness.baseColorTexture. It is not combined with a baked UV change.
+UV: quantized and shared-accessor fixtures are covered by scripts/verify-optimize.mjs, not here
+PASS  UV sample: the Samples menu opens the tiled table (6 parts, 0 validator errors)  -> errors 0
+PASS  UV: the UV panel shows the selected part, the controls are on and the density reads px/m  -> Node 1 “TableTop” | Texel density: 1280 px/m | One repeat covers 20 × 20 cm
+PASS  UV: the start values are identity, the lock is on, and one repeat measures 20 x 20 cm (0.2 m tiles)  -> [20,20]
+PASS  UV 1440x900: the model and the UV panel (with Apply and Discard) are all inside the window together  -> {"win":{"w":1440,"h":900,"sx":0,"sy":0},"viewer-canvas":{"x":257,"y":120,"w":480,"h":459,"r":737,"b":579},"editor-dock":{"x":737,"y":120,"w":319,"h":459,"r":1056,"b":579},"editor-uv":{"x":752,"y":202,"w":274,"h":364,"r":1026,"b":567},"uv-scale-u":{"x":752,"y":245,"w":132,"h":26,"r":884,"b":271},"edit-apply":{"x":752,"y":532,"w":72,"h":40,"r":824,"b":572},"edit-discard":{"x":832,"y":532,"w":83,"h":40,"r":916,"b":572}}
+PASS  UV: with the lock on, scale U = 2 makes scale V = 2 and the density doubles  -> 2 | Texel density: 2560 px/m vs Texel density: 1280 px/m
+PASS  UV: setting the repeat size across to 40 cm sets scale U = 0.5, and the locked V follows  -> 0.5, 0.5, repeat v 40
+UV edit {"scaleU":0.5,"scaleV":0.5,"rotationDeg":90,"offsetU":0.25,"offsetV":0.1}
+PASS  UV: the viewer pixels change with the new scale, rotation and offset (the checker pattern moved)  -> 1.53% of the canvas changed
+PASS  UV: the edit is pending: Apply is enabled  -> t, across (cm)
+Size of one repeat, up (cm)
+
+Texel density: 640 px/m
+
+One repeat covers 40 × 40 cm
+
+Reset UV mapping
+
+1 part has unapplied changes
+
+Apply
+Discard
+PASS  UV 1024x600: the model, the dock with the UV panel, Apply and Discard are all inside the window together  -> {"win":{"w":1024,"h":600,"sx":0,"sy":0},"viewer-canvas":{"x":249,"y":116,"w":398,"h":236,"r":647,"b":351},"editor-dock":{"x":249,"y":351,"w":398,"h":236,"r":647,"b":587},"edit-apply":{"x":263,"y":540,"w":72,"h":40,"r":336,"b":580},"edit-discard":{"x":344,"y":540,"w":83,"h":40,"r":427,"b":580}}
+PASS  UV: Discard puts the original mapping back on screen (pixels within tolerance) and no edit is pending  -> 0.00% differ
+PASS  UV: after Discard the panel starts at the identity mapping again  -> 1 0
+PASS  UV: repeating the edit gives the same mapping  -> {"scaleU":0.5,"scaleV":0.5,"rotationDeg":90,"offsetU":0.25,"offsetV":0.1}
+PASS  UV: Apply makes a verified copy, the original is preserved, and "What was done" has the UV line  -> What was done
+Ghost data removed (data nothing in the file refers to): 17 data blocks.
+Identical data payloads are stored once. Materials, meshes and parts stay separate.
+UV mapping changed on 1 part (scale 0.5 × 0.5, rotation 90°, offset 0.25, 0.1).
+Attempt 1, Cleanup + UV mapping: verified, 50.6 K
+PASS  UV: the download is a GLB without KHR_texture_transform anywhere  -> table-tiled-wood-optimized.glb 51852
+PASS  UV: the file on disk is byte-identical to the download
+PASS  UV reopen: the downloaded file loads with 0 validator errors  -> table-tiled-wood-uv.glb errors 0
+PASS  UV reopen: TableTop TEXCOORD_0 equals the expected transform of the original UVs (within 1e-4)  -> max difference 2.9802322387695312e-8
+PASS  UV reopen: the UVs actually moved (not the original ones)  -> max move 3.25
+PASS  UV reopen: the UVs of the other parts are unchanged  -> max difference 0
+PASS  UV reopen: the material, texture and sampler are untouched (no texture transform, repeat wrap kept)  -> {"name":"TiledOak","pbrMetallicRoughness":{"roughnessFactor":0.6,"metallicFactor":0,"baseColorTexture":{"index":0}}}
+PASS  UV reopen: in Material view the reopened model renders and its tabletop texture looks different from the original  -> 2.6% of the model pixels changed
+PASS  Cancel: the run stops, nothing is kept, no stale copy is shown, and every worker is gone  -> 0,0,0,1
+PASS  Cancel: focus is not lost (it is on Preview or the status line)
+PASS  Rejected: verification catches the changed node name and says why; the copy is not put on screen  -> The copy failed verification and cannot be downloaded: Node names and hierarchy changed: #7: was LoungeChair/Frame/SeatFrame now LoungeChair/Frame/Seatxrame
+PASS  Rejected: the Download button is disabled
+PASS  Rejected: forcing the download path anyway creates no file and no Blob URL (enforced by the session)  -> This copy failed verification and cannot be downloaded.
+skip step: start enabled true, state unchanged, status Original already meets the target
+PASS  Skipped: every resize safely skipped keeps the original with the reason, not a selection error  -> Original already meets the target (10.00 MiB). Nothing was resized, so no texture detail was lost.
+Cleanup is switched off, so nothing was changed.
+Image 0 (texture 0): This packed or normal map has transparency that a canvas would corrupt, so it was left unchanged.
+PASS  Skipped: no copy, no download, nothing left over  -> 0,0,0,1
+PASS  Malformed: random bytes and a truncated header are invalid; an accessor bomb and a hidden cycle are rejected before the loader  -> {"random":"invalid","truncated":"invalid","accessorBomb":"rejected","hiddenCycle":"rejected"}
+PASS  Malformed: the overlay names the safety limits that refused them
+PASS  Malformed: the page is still responsive afterwards
+PASS  Layout 1440x900: with Advanced open the Preview button is reachable, the viewer keeps its space, no sideways scroll  -> {"previewVisible":true,"stripW":1416,"viewerH":461,"sideways":false}
+PASS  Layout 1024x600: with Advanced open the Preview button is reachable, the viewer keeps its space, no sideways scroll  -> {"previewVisible":true,"stripW":1000,"viewerH":249,"sideways":false}
+PASS  Layout 390x844: with Advanced open the Preview button is reachable, the viewer keeps its space, no sideways scroll  -> {"previewVisible":true,"stripW":351,"viewerH":608,"sideways":false}
+PASS  Mobile 390x844: the optimize strip scrolls into view, Preview and Download are within the width, its columns stack, no sideways scroll  -> {"preview":true,"download":true,"stacked":true,"cols":3,"sideways":false}
+PASS  Mobile 390x844: every figure of the size breakdown and estimate is fully inside the strip (nothing is clipped)  -> {"cells":10,"bad":[],"tableRight":348,"stripRight":363}
+PASS  Layout 390x844: the Findings tab still shows card actions and Details toggles  -> 11 action buttons, 11 Details toggles
+PASS  Mobile 390x844: "Locate object" on the Findings tab switches back to the viewer with the target selected  -> {"tab":"viewer","shown":true,"label":"Selected: Node 10 “BackFrame”"}
+PASS  No 3D view: the overlay says the preview is unavailable, the checks and the optimization still ran
+PASS  No 3D view: the strip says the copy is verified but NOT shown, and nothing says "Showing: Optimized copy" or "on screen"  -> Copy ready — verified. The 3D preview is not available in this browser, so the copy is not shown; you can still download it.
+PASS  No 3D view: the tabs follow the Original / Optimized choice, say which model they show, and never say "on screen"  -> Export copy report
+PASS  No 3D view: the verified copy can still be downloaded
+PASS  No 3D view: the download is the verified copy (smaller than the 830.0 KiB original)  -> 456048
+PASS  Network: every request stayed on the app origin; the canary received nothing
+PASS  Console: no unexpected errors, exceptions or CSP violations during the whole run
+
+RESULT: PASSED (228/228 checks)

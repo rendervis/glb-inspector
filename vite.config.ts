@@ -29,8 +29,10 @@ export default defineConfig({
   },
   // The analysis worker is an ES module worker (it imports the Khronos validator as a module).
   worker: { format: "es" },
-  // The validator is only imported inside the worker; without this Vite finds it late, re-optimises and reloads the page on a first run.
-  optimizeDeps: { include: ["gltf-validator", "@gltf-transform/core", "@gltf-transform/extensions", "@gltf-transform/functions"] },
+  // Vite's dev dependency scan starts at index.html and does not follow worker entries (new Worker(new URL(...))). A package that only
+  // a worker (or a lazy import in one) reaches is found late, Vite re-optimises and reloads the page, and the opened model is lost.
+  // Every such package is listed here; src/viteDeps.test.ts walks the worker import graphs and fails when one is missing.
+  optimizeDeps: { include: ["gltf-validator", "@gltf-transform/core", "@gltf-transform/extensions", "@gltf-transform/functions", "meshoptimizer", "draco3dgltf"] },
   build: {
     outDir: "dist",
     target: "es2022",

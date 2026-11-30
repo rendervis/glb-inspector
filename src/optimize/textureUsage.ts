@@ -63,6 +63,15 @@ function collectRefs(value: unknown, path: string[], texture: number[], out: Map
   }
 }
 
+/** The image a texture shows: its source, or the one named by EXT_texture_webp when the texture has no plain source (D9). */
+function textureSource(t: unknown): number | null {
+  if (!isRecord(t)) return null;
+  const plain = index(t.source);
+  if (plain !== null) return plain;
+  const ext = isRecord(t.extensions) && isRecord(t.extensions.EXT_texture_webp) ? t.extensions.EXT_texture_webp : null;
+  return ext ? index(ext.source) : null;
+}
+
 export function listTextureRows(json: Json, imageBytes: (imageIndex: number) => Uint8Array | null): TextureRow[] {
   const textures = list(json.textures);
   const images = list(json.images);
@@ -73,13 +82,13 @@ export function listTextureRows(json: Json, imageBytes: (imageIndex: number) => 
   const tooMany = textures.length > limitValue('maxOptimizeTextures');
   const imageToTextures = new Map<number, number[]>();
   textures.forEach((t, i) => {
-    const src = isRecord(t) ? index(t.source) : null;
+    const src = textureSource(t);
     if (src !== null) imageToTextures.set(src, [...(imageToTextures.get(src) ?? []), i]);
   });
 
   return textures.map((raw, textureIndex): TextureRow => {
     const t = isRecord(raw) ? raw : {};
-    const imageIndex = index(t.source);
+    const imageIndex = textureSource(t);
     const image = imageIndex !== null && isRecord(images[imageIndex]) ? (images[imageIndex] as Json) : null;
     const bytes = imageIndex !== null && image ? imageBytes(imageIndex) : null;
     const sniffed = bytes ? sniffImage(bytes) : null;

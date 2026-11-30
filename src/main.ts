@@ -3,6 +3,7 @@
 import './style.css';
 import { AnalysisSession } from './analysisSession';
 import { nodeTarget } from './analysis/targets';
+import type { SourceModel } from './analysis/source';
 import { sourceModelFor } from './analysis/sourceFromBuffer';
 import { startWorkerAnalysis } from './analysis/workerRunner';
 import type { Target } from './analysis/types';
@@ -16,19 +17,25 @@ import { createGltfParser } from './gltfParse';
 import { formatBytes } from './sizeCheck';
 import { buildInspection } from './inspection';
 import { bindModelDisplay } from './modelBinding';
-import { buildReport, reportFileName, serializeReport } from './report';
-import { objectsForTarget } from './sceneIndex';
+import { buildReport, reportFileName, reportHtmlFileName, serializeReport } from './report';
+import { reportHtml } from './reportHtml';
+import { carriesOver, locateTarget } from './locate';
+import type { ShownModel } from './inspectionContext';
 import { LocalStorageSettingsRepository } from './localStorageSettings';
 import { DEFAULT_BUDGETS, createSettings, type BudgetKey, type Budgets } from './settings';
+import { currentDestination, setDestination, subscribeDestination } from './destinationState';
+import { buildInspectorContext, destinationForInspection } from './inspectionContext';
 import { setupBudgetsDialog } from './ui/budgetsDialog';
 import { byId, clear, el } from './ui/dom';
+import { wireMenus } from './ui/menus';
+import { createMobileTabs } from './ui/mobileTabs';
 import { Hierarchy } from './ui/hierarchy';
-import { InspectorView } from './ui/inspectorView';
+import { InspectorView, OBJECT_NOT_IN_VERSION } from './ui/inspectorView';
 import { SelectionStore, selectedNode } from './ui/selection';
 import { renderSummary } from './ui/summaryView';
 import { BLOCKED_EXPLANATION } from './blockedExplanation';
 import { setupOptimize } from './optimizeWiring';
-import { copyOnScreen } from './ui/optimizeStripModel';
+import { workerDecompressRunner } from './decompress/runner';
 import { Viewer } from './viewer';
 import { VIEW_MODES, type ViewMode } from './viewport/diagnosticViews';
 import type { DimensionMode } from './viewport/dimensions';
@@ -38,7 +45,16 @@ const pane = byId('viewer-pane');
 const overlay = byId('viewer-overlay');
 const dropHint = byId('drop-hint');
 const fileInput = byId<HTMLInputElement>('file-input');
-const exportButton = byId<HTMLButtonElement>('export-btn');
+// The trigger is the <summary> of a menu. It has no native `disabled`, so it gets one that mirrors aria-disabled.
+const exportButton = byId('export-btn') as HTMLElement & { disabled: boolean };
+Object.defineProperty(exportButton, 'disabled', {
+  get: () => exportButton.getAttribute('aria-disabled') === 'true',
+  set: (value: boolean) => {
+    exportButton.setAttribute('aria-disabled', String(value));
+    if (value) byId<HTMLDetailsElement>('export-menu').open = false;
+  },
+});
+exportButton.addEventListener('click', (event) => { if (exportButton.disabled) event.preventDefault(); });
 const toast = byId('toast');
 const workspace = byId('workspace');
 const frameModelButton = byId<HTMLButtonElement>('frame-model-btn');
@@ -52,7 +68,7 @@ const settings = createSettings(new LocalStorageSettingsRepository());
 let budgets: Budgets = { ...DEFAULT_BUDGETS };
 let optimize: ReturnType<typeof setupOptimize> | null = null;
 const selection = new SelectionStore();
-const controller = new InspectorController(createGltfParser());
+const controller = new InspectorController(createGltfParser(), { decompress: workerDecompressRunner });
 const session = new AnalysisSession(startWorkerAnalysis, { deadlineMs: resolveAnalysisDeadlineMs(location.search) });
 // Order matters: the session reacts to a new file first, so the UI never pairs a new file with the previous file's analysis.
 session.bind(controller);
@@ -82,9 +98,16 @@ function createViewer(): void {
 createViewer()
 // Read-only hook for the browser checks; present only in development or with ?debug=1.
 if (import.meta.env.DEV || new URLSearchParams(location.search).has('debug')) {
-  (window as unknown as { __viewerDebug: unknown }).__viewerDebug = { camera: () => viewer?.debugCamera() ?? null, modelCount: () => viewer?.debugModelCount() ?? 0 };
+  (window as unknown as { __viewerDebug: unknown }).__viewerDebug = { camera: () => viewer?.debugCamera() ?? null, modelCount: () => viewer?.debugModelCount() ?? 0,
+    lastRefreshMs: () => lastRefreshMs, originMarker: () => viewer?.debugOriginMarker() ?? false, modelBox: () => viewer?.debugModelBox() ?? null,
+    /** Rendered triangles of the file that was opened (from the analysis), or null while unknown or incomplete. */
+    openedTriangles: () => { const a = session.getState(); const t = a.status === 'done' ? a.measurements.metrics?.triangles : null; return t && t.complete ? t.rendered : null; } };
 }
 
+/** Duration of the last refresh(); read by the debug hook to check that a version switch updates the inspector quickly. */
+let lastRefreshMs = 0;
+const EXPORT_TITLE = exportButton.title;
+let hierarchySource: ReturnType<typeof currentSource> = null;
 const hierarchy = new Hierarchy(byId('object-tree'), byId('objects-count'), (node) => {
   const source = currentSource();
   if (source) select(nodeTarget(source, node), false);
@@ -95,12 +118,17 @@ const inspector = new InspectorView(byId('inspector'), { onSelect: (target, fram
 });
 
 // ---- derived state -------------------------------------------------------------------------------------------------------
+/** The model the tabs describe: the Original / Optimized choice decides, not whether a 3D view is drawing. */
+function shownContext() {
+  return buildInspectorContext({ state: controller.getState(), analysis: session.getState(), variant: controller.getVariant(), optimized: controller.getOptimized(), copy: optimize?.currentCopy() ?? null, preview: optimize?.previewForInspector() ?? null, sourceOf: sourceModelFor });
+}
 function currentSource() {
-  const state = controller.getState();
-  return 'buffer' in state && state.buffer ? sourceModelFor(state.buffer) : null;
+  return shownContext().source;
 }
 function currentInspection() {
-  return buildInspection({ state: controller.getState(), analysis: session.getState(), budgets, source: currentSource() });
+  const c = shownContext();
+  const destination = destinationForInspection(currentDestination());
+  return buildInspection({ state: c.state, analysis: c.analysis, budgets, source: c.source, ...(destination ? { destination } : {}) });
 }
 const previewAvailable = () => controller.getState().status === 'ready' && viewer !== null;
 
@@ -171,6 +199,7 @@ function setMode(mode: ViewMode, focus = false): void {
     if (active && focus) button.focus();
   }
   modeHint.textContent = mode === 'material' ? '' : VIEW_MODES.find((m) => m.id === mode)!.hint;
+  optimize?.setViewMode(mode);
 }
 
 function renderControls(): void {
@@ -184,14 +213,16 @@ function renderControls(): void {
   boundsToggle.disabled = !(ready && analysis.status === 'done' && analysis.measurements.metrics?.bounds);
   const target = selection.get();
   selectionLabel.hidden = !target;
-  selectionLabel.textContent = target ? `Selected: ${target.label}` : '';
+  selectionLabel.textContent = target ? `Selected: ${target.label}${locateNote ? `. ${locateNote}` : ''}` : '';
 }
 
 function refresh(): void {
+  const t0 = performance.now();
   const state = controller.getState();
   const analysis = session.getState();
+  const context = shownContext();
   const inspection = currentInspection();
-  const source = currentSource();
+  const source = context.source;
   app.dataset.state = state.status;
   app.dataset.analysis = analysis.status;
   const chip = byId('file-chip');
@@ -200,15 +231,17 @@ function refresh(): void {
     byId('file-name').textContent = state.fileName;
     byId('file-size').textContent = 'fileSize' in state && state.fileSize !== null ? formatBytes(state.fileSize) : '';
   }
-  renderSummary(byId('summary'), inspection, analysis);
-  // Findings, materials, textures and the report always describe the ORIGINAL file. While the copy is on screen that is
-  // said in the panel and on the export button, so the original's values are never read as the copy's.
-  const showingCopy = copyOnScreen(controller.getVariant(), controller.getOptimized() !== null, viewer !== null && !viewer.contextLost);
-  inspector.update({ inspection, source, selected: selection.get(), analysis, previewAvailable: previewAvailable(), showingCopy });
-  exportButton.textContent = showingCopy ? 'Export original report' : 'Export report';
-  exportButton.disabled = !inspection || inspection.summary.pending > 0;
+  renderSummary(byId('summary'), inspection, context.analysis);
+  // The tabs, the tree and the report follow the Original / Optimized choice; the context line says which one they show.
+  syncHierarchy(source);
+  inspector.update({ inspection, source, selected: selection.get(), analysis: context.analysis, previewAvailable: previewAvailable(), contextLine: context.contextLine, shown: context.shown,
+    shownVersion: context.shownVersion, versionLabel: context.versionLabel, previewNumbers: context.previewNumbers, numbersBeingMeasured: context.numbersBeingMeasured, issuesChecked: context.shown !== 'preview' });
+  exportButton.textContent = context.exportLabel;
+  exportButton.disabled = context.exportDisabledReason !== null || !inspection || inspection.summary.pending > 0;
+  if (context.exportDisabledReason) exportButton.title = context.exportDisabledReason; else exportButton.title = EXPORT_TITLE;
   renderOverlay(state);
   renderControls();
+  lastRefreshMs = performance.now() - t0;
 }
 
 function applyBounds(): void {
@@ -227,32 +260,54 @@ function dimensionModeFromToggle(): DimensionMode {
   return boundsToggle.checked ? 'all' : 'height';
 }
 
+/** The model the current selection's indices belong to. */
+let selectionModel: ShownModel = 'original';
+/** The source model the selection's indices were taken from (compared by node index and name when the version changes). */
+let selectionSource: SourceModel | null = null;
+/** Set when the selected target has no object in the copy; shown in the selection label. */
+let locateNote: string | null = null;
+
 function applyHighlight(): void {
-  const state = controller.getState();
+  locateNote = null;
   const target = selection.get();
-  if (!viewer || state.status !== 'ready' || !target) { viewer?.highlight([]); return; }
-  viewer.highlight(objectsForTarget(target, state.model.index, currentSource()));
+  const context = shownContext();
+  if (!viewer || context.state.status !== 'ready' || !target) { viewer?.highlight([]); return; }
+  const result = locateTarget({ target, selectionModel, shown: context.shown, index: context.state.model.index, source: context.source });
+  if (result.status === 'found') { viewer.highlight(result.objects); return; }
+  viewer.highlight([]);
+  if (result.status === 'missing') locateNote = result.message;
+  else selection.set(null); // a selection from the other model is never resolved here
+}
+
+/** D2: a version switch keeps the selection when the same node (index and name) is in the shown version, and drops it with the reason otherwise. */
+function reconcileSelection(): void {
+  const target = selection.get();
+  if (!target) return;
+  const context = shownContext();
+  if (carriesOver(target, selectionSource, context.source)) {
+    selectionModel = context.shown;
+    selectionSource = context.source;
+    applyHighlight();
+    return;
+  }
+  selection.set(null);
+  toastMessage(OBJECT_NOT_IN_VERSION);
 }
 
 // ---- selection ----------------------------------------------------------------------------------------------------------------
-function showMobileTab(name: 'objects' | 'viewer' | 'inspector'): void {
-  workspace.dataset.mobileTab = name;
-  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-mtab]')) button.setAttribute('aria-selected', String(button.dataset.mtab === name));
-}
-const isNarrow = () => window.matchMedia('(max-width: 899px)').matches;
+const tabs = createMobileTabs({ workspace, inspector: byId('inspector') });
 
-/** Returns false when the selection was refused because the optimized copy is on screen. */
+/** Selects a target of the model the tabs show. Returns false when it has no object in the optimized copy. */
 function select(target: Target | null, frame: boolean): boolean {
-  if (target && controller.getVariant() === 'optimized') {
-    // Findings and parts refer to the original file; the copy has its own, separate object list.
-    toastMessage('Switch the viewer back to Original to select parts and findings.');
-    return false;
-  }
+  const context = shownContext();
+  selectionModel = context.shown;
+  selectionSource = context.source;
   selection.set(target);
+  if (target && locateNote) { toastMessage(locateNote); return false; }
   if (target && frame) {
     viewer?.frameSelection();
-    if (isNarrow()) showMobileTab('viewer');
-  } else if (target && isNarrow() && previewAvailable()) showMobileTab('viewer');
+    if (tabs.isNarrow()) tabs.show('viewer');
+  } else if (target && tabs.isNarrow() && tabs.editorOpen()) tabs.show('viewer'); // the model and the slider stay visible while editing
   return true;
 }
 
@@ -262,23 +317,33 @@ selection.subscribe((target) => {
   refresh();
 });
 
+const menus = wireMenus([byId<HTMLDetailsElement>('samples-menu'), byId<HTMLDetailsElement>('export-menu')]);
+
 // ---- opening files -----------------------------------------------------------------------------------------------------------
 function openSource(source: FileSource): void {
   void controller.open(source);
 }
 function openFile(file: File, total = 1): void {
+  menus.setCurrentSample(null);
   // size is declared up front so an oversized file is refused before arrayBuffer() is ever called
   openSource({ name: file.name, size: file.size, arrayBuffer: () => file.arrayBuffer() });
   if (total > 1) toastMessage(`${total} files were provided; only \u201c${file.name}\u201d was inspected.`);
 }
 function openSample(fileName: string): void {
   byId<HTMLDetailsElement>('samples-menu').open = false;
+  menus.setCurrentSample(fileName);
   openSource(sampleSource(fileName, `${import.meta.env.BASE_URL}samples/${fileName}`));
 }
 
+/** The object tree shows the nodes of the model the tabs describe; it is rebuilt only when that model changes. */
+function syncHierarchy(source: ReturnType<typeof currentSource>): void {
+  if (source === hierarchySource) return;
+  hierarchySource = source;
+  hierarchy.setModel(source);
+}
 controller.subscribe((state) => {
   selection.set(null);
-  hierarchy.setModel(currentSource());
+  syncHierarchy(currentSource());
   setMode('material');
   if (state.status === 'ready') applyBounds(); else viewer?.setBounds(null);
   refresh();
@@ -292,7 +357,7 @@ session.subscribe((state) => {
   analysisWasRunning = state.status === 'running';
   if (tick) {
     inspector.setProgress(state);
-    renderSummary(byId('summary'), currentInspection(), state);
+    renderSummary(byId('summary'), currentInspection(), shownContext().analysis);
     return;
   }
   applyBounds();
@@ -300,6 +365,7 @@ session.subscribe((state) => {
 });
 
 // An abandoned parser that finally finishes frees the slot again; say so, because loads were refused meanwhile.
+subscribeDestination(() => refresh());
 controller.subscribeSlot((slotState) => { if (slotState === 'free' && controller.getState().status === 'error') toastMessage('The earlier model finished. You can open files again.'); });
 // The header scan line shows real progress only: the analysis, or a running optimization (never a decorative loop).
 const syncScan = () => {
@@ -307,8 +373,9 @@ const syncScan = () => {
   if (run?.status === 'running') { app.dataset.optimize = 'running'; app.style.setProperty('--analysis-fraction', String(Math.min(1, Math.max(0, run.fraction)))); }
   else { delete app.dataset.optimize; app.style.setProperty('--analysis-fraction', String(scanLine(session.getState()).fraction)); }
 };
-optimize = setupOptimize({ controller, analysis: session, toast: toastMessage, onVariantChange: () => { selection.set(null); applyBounds(); refresh(); }, previewRendering: () => viewer !== null && !viewer.contextLost });
+optimize = setupOptimize({ controller, analysis: session, budgets: () => budgets, toast: toastMessage, onVariantChange: () => { reconcileSelection(); applyBounds(); refresh(); }, previewRendering: () => viewer !== null && !viewer.contextLost, selection, inspector, viewMode: () => viewer?.viewMode ?? 'material', showViewMode: (mode) => setMode(mode), originMarker: (on) => viewer?.setOriginMarker(on), reframe: () => viewer?.frameModelWithOrigin() });
 optimize.session.subscribe(syncScan);
+optimize.subscribePreviewNumbers(() => refresh());
 // The header art is decorative: if its image cannot load, the slot is removed instead of showing a broken image.
 byId('header-art').querySelector('img')?.addEventListener('error', () => byId('header-art').remove());
 // ---- wiring --------------------------------------------------------------------------------------------------------------------
@@ -329,34 +396,61 @@ frameSelectionButton.addEventListener('click', () => viewer?.frameSelection());
 clearSelectionButton.addEventListener('click', () => select(null, false));
 boundsToggle.addEventListener('change', () => viewer?.setDimensionMode(dimensionModeFromToggle()));
 byId<HTMLInputElement>('object-search').addEventListener('input', (event) => hierarchy.setFilter((event.target as HTMLInputElement).value));
-for (const button of document.querySelectorAll<HTMLButtonElement>('[data-mtab]')) button.addEventListener('click', () => showMobileTab(button.dataset.mtab as 'objects' | 'viewer' | 'inspector'));
 
-exportButton.addEventListener('click', () => {
+function exportReport(kind: 'json' | 'html'): void {
+  byId<HTMLDetailsElement>('export-menu').open = false;
   const inspection = currentInspection();
-  if (!inspection) return;
-  const report = buildReport({ inspection, budgets, generatedAt: new Date().toISOString() });
-  const url = URL.createObjectURL(new Blob([serializeReport(report)], { type: 'application/json' }));
-  const link = el('a', { href: url, download: reportFileName(inspection.fileName) });
+  if (!inspection || exportButton.disabled) return;
+  const report = buildReport({ inspection, budgets, generatedAt: new Date().toISOString(), destination: currentDestination(), copy: optimize?.copyForReport() ?? null });
+  const name = kind === 'json' ? reportFileName(inspection.fileName) : reportHtmlFileName(inspection.fileName);
+  const blob = kind === 'json'
+    ? new Blob([serializeReport(report)], { type: 'application/json' })
+    : new Blob([reportHtml(report, viewer?.capture() ?? null)], { type: 'text/html' });
+  const url = URL.createObjectURL(blob);
+  const link = el('a', { href: url, download: name });
   document.body.append(link);
   link.click();
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
-  toastMessage(`Saved ${reportFileName(inspection.fileName)}. It was created in this browser and not uploaded.`);
-});
+  toastMessage(`Saved ${name}. It was created in this browser and not uploaded.`);
+}
+document.querySelectorAll<HTMLButtonElement>('[data-export]').forEach((button) => button.addEventListener('click', () => exportReport(button.dataset.export === 'html' ? 'html' : 'json')));
 
 const editedBudgets = new Set<BudgetKey>();
-const budgetsDialog = setupBudgetsDialog(budgets, (key: BudgetKey, value: number) => {
-  editedBudgets.add(key);
-  budgets = { ...budgets, [key]: value };
-  void settings.saveBudget(key, value);
-  refresh(); // budgets are applied to stored measurements: no re-analysis, no model reload
-});
+let destinationEdited = false;
+const budgetsDialog = setupBudgetsDialog(
+  budgets,
+  (key: BudgetKey, value: number) => {
+    editedBudgets.add(key);
+    budgets = { ...budgets, [key]: value };
+    void settings.saveBudget(key, value); // also called for all four keys when a profile is picked, so stored values are complete
+    refresh(); // budgets are applied to stored measurements: no re-analysis, no model reload
+    optimize?.render(); // the strip's target, caps and stale-copy check follow the live budgets
+  },
+  {
+    initial: currentDestination(),
+    onChange: (destination) => {
+      destinationEdited = true;
+      setDestination(destination);
+      void settings.saveDestination(destination);
+      refresh();
+    },
+  },
+);
 void settings.loadBudgets().then((loaded) => {
   // A late load must not overwrite a budget the user has already changed.
   const apply: Partial<Budgets> = {};
   for (const key of Object.keys(loaded) as BudgetKey[]) if (!editedBudgets.has(key)) apply[key] = loaded[key];
   budgets = { ...budgets, ...apply };
   budgetsDialog.apply(apply);
+  refresh();
+  optimize?.render();
+});
+void settings.loadDestination().then((loaded) => {
+  // A late load must not overwrite a destination the user has already changed.
+  if (destinationEdited) return;
+  setDestination(loaded);
+  budgetsDialog.setDestination(loaded);
   refresh();
 });
 

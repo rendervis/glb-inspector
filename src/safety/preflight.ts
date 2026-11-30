@@ -22,6 +22,8 @@ export interface PreflightEstimates {
   indices: number | null;
   renderedTriangles: number | null;
   decodedTextureBytes: number | null;
+  /** Upper bound of the bytes of every accessor the loader may allocate, plus the decoded size of meshopt views. */
+  decodedGeometryBytes: number | null;
 }
 
 export interface PreflightResult {
@@ -66,13 +68,56 @@ export function preflightGlb(json: Json, byteLength: number, imageHeader: ImageH
   const meshes = list(json.meshes);
   const bufferViews = list(json.bufferViews);
   let draco = 0;
+  let dracoDetail = '';
   let meshopt = 0;
+  let meshoptDetail = '';
+  const meshoptDecoded = new Map<number, number>(); // bufferView index -> count x byteStride
+  const bufferLength = (i: unknown): number | null => {
+    const k = index(i);
+    const b = k === null ? undefined : list(json.buffers)[k];
+    return isRecord(b) && typeof b.byteLength === 'number' && Number.isInteger(b.byteLength) && b.byteLength >= 0 ? b.byteLength : null;
+  };
+  /** The slice [byteOffset, byteOffset + byteLength) must be a positive range inside the buffer. */
+  const rangeProblem = (what: string, bufferIndex: unknown, offset: unknown, length: unknown): string | null => {
+    const total = bufferLength(bufferIndex);
+    const o = offset === undefined ? 0 : index(offset);
+    const l = index(length);
+    if (total === null) return `${what} refers to a missing buffer.`;
+    if (o === null || l === null || l === 0) return `${what} has no valid byteOffset and byteLength.`;
+    if (o + l > total) return `${what} lies outside its buffer.`;
+    return null;
+  };
+  const dracoProblem = (ext: unknown): string | null => {
+    if (!isRecord(ext)) return 'KHR_draco_mesh_compression has no extension object.';
+    const view = bufferViews[index(ext.bufferView) ?? -1];
+    if (!isRecord(view)) return 'KHR_draco_mesh_compression has no valid bufferView.';
+    if (!isRecord(ext.attributes)) return 'KHR_draco_mesh_compression declares no attributes.';
+    return rangeProblem('The Draco bufferView', view.buffer, view.byteOffset, view.byteLength);
+  };
+  const MODES = ['ATTRIBUTES', 'TRIANGLES', 'INDICES'];
+  const FILTERS = ['NONE', 'OCTAHEDRAL', 'QUATERNION', 'EXPONENTIAL'];
+  const meshoptProblem = (ext: unknown): { decoded: number } | string => {
+    if (!isRecord(ext)) return 'EXT_meshopt_compression has no extension object.';
+    const count = index(ext.count);
+    const stride = index(ext.byteStride);
+    if (count === null || count < 1 || count > 2 ** 31) return 'EXT_meshopt_compression declares an unusable count.';
+    if (stride === null || stride < 1 || stride > 256) return 'EXT_meshopt_compression declares an unusable byteStride.';
+    if (typeof ext.mode !== 'string' || !MODES.includes(ext.mode)) return 'EXT_meshopt_compression declares an unknown mode.';
+    if (ext.filter !== undefined && (typeof ext.filter !== 'string' || !FILTERS.includes(ext.filter))) return 'EXT_meshopt_compression declares an unknown filter.';
+    if (ext.mode === 'ATTRIBUTES' ? stride % 4 !== 0 : stride !== 2 && stride !== 4) return 'EXT_meshopt_compression declares a byteStride that its mode does not allow.';
+    const range = rangeProblem('The meshopt compressed data', ext.buffer, ext.byteOffset, ext.byteLength);
+    return range ?? { decoded: count * stride };
+  };
   for (let m = 0; m < meshes.length; m++) {
     const mesh = meshes[m];
     let triangles: number | null = 0;
     for (const prim of isRecord(mesh) ? list(mesh.primitives) : []) {
       const p = isRecord(prim) ? prim : {};
-      if (isRecord(p.extensions) && 'KHR_draco_mesh_compression' in p.extensions) { draco++; vertexOk = false; triangles = null; continue; }
+      if (isRecord(p.extensions) && 'KHR_draco_mesh_compression' in p.extensions) {
+        // The accessors of a Draco primitive still declare count, type and componentType, so the normal path below bounds it.
+        const problem = dracoProblem(p.extensions.KHR_draco_mesh_compression);
+        if (problem !== null) { draco++; dracoDetail ||= problem; vertexOk = false; triangles = null; continue; }
+      }
       const attributes = isRecord(p.attributes) ? p.attributes : {};
       const vertices = countOf(attributes.POSITION);
       if (vertices === null) { vertexOk = false; triangles = null; continue; }
@@ -90,12 +135,20 @@ export function preflightGlb(json: Json, byteLength: number, imageHeader: ImageH
     }
     meshTriangles.push(triangles);
   }
-  for (const view of bufferViews) if (isRecord(view) && isRecord(view.extensions) && 'EXT_meshopt_compression' in view.extensions) { meshopt++; break; }
-  for (const buffer of list(json.buffers)) if (isRecord(buffer) && isRecord(buffer.extensions) && 'EXT_meshopt_compression' in buffer.extensions) { meshopt++; break; }
-  if (draco > 0) indeterminate('maxVertices', `${draco} primitive(s) use KHR_draco_mesh_compression, so the decoded size cannot be bounded before decoding.`);
+  bufferViews.forEach((view, vi) => {
+    if (!isRecord(view) || !isRecord(view.extensions) || !('EXT_meshopt_compression' in view.extensions)) return;
+    const r = meshoptProblem(view.extensions.EXT_meshopt_compression);
+    if (typeof r === 'string') { meshopt++; meshoptDetail ||= r; } else meshoptDecoded.set(vi, r.decoded);
+  });
+  for (const buffer of list(json.buffers)) {
+    if (!isRecord(buffer) || !isRecord(buffer.extensions) || !('EXT_meshopt_compression' in buffer.extensions)) continue;
+    const ext = buffer.extensions.EXT_meshopt_compression; // a fallback buffer: it holds no data, so only the flag is checked
+    if (!isRecord(ext) || (ext.fallback !== undefined && typeof ext.fallback !== 'boolean')) { meshopt++; meshoptDetail ||= 'EXT_meshopt_compression on a buffer is not a valid object.'; }
+  }
+  if (draco > 0) indeterminate('maxVertices', `${draco} primitive(s) use KHR_draco_mesh_compression that cannot be bounded: ${dracoDetail}`);
   else if (!vertexOk) indeterminate('maxVertices', 'A primitive has no usable POSITION accessor count.');
   if (!indexOk) indeterminate('maxIndices', 'A primitive has no usable index accessor count.');
-  if (meshopt > 0) indeterminate('maxIndices', 'The file uses EXT_meshopt_compression, so the decoded size cannot be bounded before decoding.');
+  if (meshopt > 0) indeterminate('maxIndices', `${meshopt} EXT_meshopt_compression declaration(s) cannot be bounded: ${meshoptDetail}`);
   if (vertexOk && vertexTotal > limitValue('maxVertices')) exceed('maxVertices', vertexTotal, 'Declared vertices across all primitives.');
   if (indexOk && indexTotal > limitValue('maxIndices')) exceed('maxIndices', indexTotal, 'Declared indices across all primitives.');
 
@@ -110,13 +163,27 @@ export function preflightGlb(json: Json, byteLength: number, imageHeader: ImageH
     const per = COMPONENTS[String(a.type)];
     const size = BYTES[a.componentType as number];
     if (typeof count !== 'number' || !Number.isInteger(count) || count < 0 || !per || !size) { accessorsReadable = false; indeterminate('maxAccessorBytes', `Accessor ${i} has an unusable count, type or component type, so what the loader would allocate cannot be bounded.`); return; }
-    const bytes = count * per * size; // exact in double precision up to 2^53; larger values are far above every limit
+    const bytes = count * per * size;
+    // An accessor on a meshopt view must fit inside the decoded size the extension declares (count x byteStride).
+    const decodedView = meshoptDecoded.get(index(a.bufferView) ?? -1);
+    if (decodedView !== undefined) {
+      const offset = a.byteOffset === undefined ? 0 : index(a.byteOffset);
+      const view = bufferViews[index(a.bufferView) ?? -1];
+      const viewStride = isRecord(view) ? index(view.byteStride) : null;
+      const step = viewStride !== null && viewStride > 0 ? viewStride : per * size;
+      const needed = count === 0 ? 0 : (count - 1) * step + per * size;
+      if (offset === null || offset + needed > decodedView) { accessorsReadable = false; indeterminate('maxDecodedGeometryBytes', `Accessor ${i} needs more bytes than its meshopt-compressed bufferView declares it decodes to.`); }
+    } // exact in double precision up to 2^53; larger values are far above every limit
     accessorTotal = Math.min(SATURATE, accessorTotal + bytes);
     if (bytes > limitValue('maxAccessorBytes')) exceed('maxAccessorBytes', bytes, `Accessor ${i} would need this many bytes if the loader allocates it (no data is read to find out).`);
     const sparse = a.sparse;
     if (isRecord(sparse)) { const sc = sparse.count; if (typeof sc !== 'number' || !Number.isInteger(sc) || sc < 0 || sc > count) indeterminate('maxAccessorBytes', `Accessor ${i} declares an invalid sparse count.`); }
   });
-  if (accessorsReadable && accessorTotal > limitValue('maxDecodedGeometryBytes')) exceed('maxDecodedGeometryBytes', accessorTotal, 'Sum of the bytes of every accessor the loader may allocate.');
+  // Decoded meshopt views are added on top of the accessor sizes: conservative, and the view may hold more than its accessors.
+  let meshoptBytes = 0;
+  for (const d of meshoptDecoded.values()) meshoptBytes = Math.min(SATURATE, meshoptBytes + d);
+  const geometryBytes = Math.min(SATURATE, accessorTotal + meshoptBytes);
+  if (accessorsReadable && geometryBytes > limitValue('maxDecodedGeometryBytes')) exceed('maxDecodedGeometryBytes', geometryBytes, 'Sum of the bytes of every accessor the loader may allocate, plus decoded meshopt data.');
   // Attribute counts must agree before the loader sees them: a mismatch is a schema error found only after allocation.
   meshes.forEach((mesh, mi) => {
     for (const [pi, prim] of (isRecord(mesh) ? list(mesh.primitives) : []).entries()) {
@@ -266,6 +333,7 @@ export function preflightGlb(json: Json, byteLength: number, imageHeader: ImageH
       indices: indexOk ? indexTotal : null,
       renderedTriangles,
       decodedTextureBytes: decoded,
+      decodedGeometryBytes: accessorsReadable ? geometryBytes : null,
     },
   };
 }

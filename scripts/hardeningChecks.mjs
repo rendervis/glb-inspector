@@ -7,7 +7,9 @@ import { buildForgedImageGlb } from './fixtures.mjs';
 const SIZES = [
   { name: '1440x900', width: 1440, height: 900 },
   { name: '1280x720', width: 1280, height: 720 },
+  { name: '1025x600', width: 1025, height: 600 },
   { name: '1024x600', width: 1024, height: 600 },
+  { name: '768x1024', width: 768, height: 1024 },
   { name: '390x844', width: 390, height: 844 },
 ];
 const EXPECTED_VALUES = ['H 0.740 m', 'W 0.600 m', 'D 0.600 m'];
@@ -30,7 +32,7 @@ export async function hardeningChecks(h) {
   await h.expecting('loader-texture', [/Couldn't load texture/i], () => openSample('defects-demo.glb'));
 
   // ---- A. layout: accordions, tabs and long findings never move the viewport or the camera ----
-  for (const size of SIZES.filter((s) => s.width >= 1024)) {
+  for (const size of SIZES.filter((s) => s.width > 1024)) {
     await setSize(size.width, size.height);
     const rect0 = await paneRect();
     const cam0 = await camera();
@@ -62,11 +64,11 @@ export async function hardeningChecks(h) {
       return { ty, py, treeScrollable, panelScrollable, panelMoved: panel.scrollTop, treeMoved: tree.scrollTop, winY: scrollY, paneStable: r() === before };
     })()`);
     check(`Layout ${size.name}: hierarchy and inspector are separate scroll containers; scrolling them leaves the page and viewport still`, independent.ty === 'auto' && independent.py === 'auto' && independent.winY === 0 && independent.paneStable && (!independent.panelScrollable || independent.panelMoved > 0), JSON.stringify(independent));
-    if (size.name === '1024x600') {
-      if (independent.panelScrollable) check('Layout 1024x600: with every accordion open the inspector really scrolls (so the check above is meaningful)', independent.panelMoved > 0);
+    if (size.name === '1025x600') {
+      if (independent.panelScrollable) check('Layout 1025x600: with every accordion open the inspector really scrolls (so the check above is meaningful)', independent.panelMoved > 0);
       else skip('Layout 1024x600: inspector overflow proof', 'the open accordions did not overflow the panel');
       const vp = (await paneRect());
-      check('Layout 1024x600: the viewport keeps at least 240 px of height', vp[3] >= 240, `${Math.round(vp[3])} px`);
+      check('Layout 1025x600: the viewport keeps at least 240 px of height', vp[3] >= 240, `${Math.round(vp[3])} px`);
     }
     await evalJs(`document.querySelectorAll('#inspector details').forEach((d) => { d.open = false; }); document.querySelector('.tabpanel:not([hidden])').scrollTop = 0;`);
   }
@@ -112,7 +114,7 @@ export async function hardeningChecks(h) {
   await click('#bounds-toggle'); // Width and depth on: the overlay shows H, W and D (it starts height-only)
   for (const size of SIZES) {
     await setSize(size.width, size.height);
-    if (size.width < 900) await click('#mtab-viewer');
+    if (size.width <= 1024) await click('#mtab-viewer');
     await boundsOk(`${size.name} (initial)`);
     await shot(`h-bounds-${size.name}`);
     await orbit();
@@ -137,7 +139,7 @@ export async function hardeningChecks(h) {
   const allBack = await boundsReport();
   check('Bounds toggle: switching Width and depth back on shows H, W and D again', EXPECTED_VALUES.every((v) => allBack.values.includes(v)), JSON.stringify(allBack.values));
   // ---- C. header art ----
-  for (const [w, hgt, expectVisible] of [[1440, 900, true], [1280, 720, true], [1024, 600, false]]) {
+  for (const [w, hgt, expectVisible] of [[1440, 900, true], [1280, 720, true], [1025, 600, false]]) {
     await setSize(w, hgt);
     const header = await evalJs(`(() => {
       const art = document.getElementById('header-art'); const img = art?.querySelector('img'); const top = document.querySelector('.topbar');
@@ -201,7 +203,7 @@ export async function hardeningChecks(h) {
   // rapid replacement: 20 sample clicks in one turn
   const samplesBefore = await evalJs(`performance.getEntriesByType('resource').filter((e) => e.name.includes('/samples/')).length`);
   // Click only the samples that load cleanly (the defects sample intentionally logs a texture error), 20 times in one turn.
-  const expectedLast = await evalJs(`(() => { const items = [...document.querySelectorAll('[data-sample]')].filter((i) => i.dataset.sample !== 'defects-demo.glb'); for (let i = 0; i < 20; i++) items[i % items.length].click(); return items[19 % items.length].dataset.sample; })()`);
+  const expectedLast = await evalJs(`(() => { const items = [...document.querySelectorAll('[data-sample]')].filter((i) => i.dataset.sample !== 'defects-demo.glb'); const last = items.find((i) => i.dataset.sample === 'optimize-demo.glb') ?? items[19 % items.length]; /* a sample that has findings, for the context-loss check below */ for (let i = 0; i < 19; i++) items[i % items.length].click(); last.click(); return last.dataset.sample; })()`);
   await waitLoaded(30000);
   await sleep(300);
   const samplesAfter = await evalJs(`performance.getEntriesByType('resource').filter((e) => e.name.includes('/samples/')).length`);
@@ -214,7 +216,8 @@ export async function hardeningChecks(h) {
   if (!lost) skip('WebGL context loss', 'WEBGL_lose_context is not available in this browser');
   else {
     await until(async () => !(await evalJs(`document.getElementById('context-lost').hidden`)), 'context-lost notice', 10000);
-    check('Context loss: a recoverable notice appears while findings, hierarchy and Export report stay usable', (await count('[data-finding-id]')) > 0 && (await count('#object-tree [role="treeitem"]')) > 0 && /Recreate 3D view/.test(await text('#context-lost')));
+    const lossFacts = { findings: await count('[data-finding-id]'), tree: await count('#object-tree [role="treeitem"]'), notice: await text('#context-lost') };
+    check('Context loss: a recoverable notice appears while findings, hierarchy and Export report stay usable', lossFacts.findings > 0 && lossFacts.tree > 0 && /Recreate 3D view/.test(lossFacts.notice), JSON.stringify({ ...lossFacts, notice: lossFacts.notice.slice(0, 120) }));
     await evalJs(`window.__lose.restoreContext()`);
     const restored = await until(async () => await evalJs(`document.getElementById('context-lost').hidden`), 'context restored', 10000).then(() => true, () => false);
     check('Context loss: when the browser restores the context the notice goes away and the view is redrawn', restored);

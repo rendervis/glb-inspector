@@ -1,4 +1,5 @@
 // Shared helpers for optimize tests: fixture rows, a fake worker runner, fake timers.
+import sharp from 'sharp';
 import { buildOptimizeFixtureGlb } from '../../scripts/fixtures.mjs';
 import { toArrayBuffer } from '../../scripts/glbBuilder.mjs';
 import { resolveBuffers } from '../analysis/accessors';
@@ -6,6 +7,7 @@ import { imageBytes } from '../analysis/images';
 import { parseGlbContainer } from '../glb';
 import type { Timers } from '../safety/abortable';
 import type { OptimizeRunner, ResizeReply, ResizeRequest, TransformReply, TransformRequest, WorkerPort } from './protocol';
+import type { PixelCodec } from './resizeCore';
 import { OptimizeSession, type OptimizeStartInput } from './session';
 import { listTextureRows } from './textureUsage';
 import type { TransformReport } from './transform/types';
@@ -42,7 +44,7 @@ export const STUB_REPORT: TransformReport = {
   applied: ['dedup'], inputBytes: 2, outputBytes: 1,
   before: { nodes: 0, meshes: 0, primitives: 0, materials: 0, textures: 0, accessors: 0, animations: 0 },
   after: { nodes: 0, meshes: 0, primitives: 0, materials: 0, textures: 0, accessors: 0, animations: 0 },
-  resizedImages: [], library: { name: '@gltf-transform', version: '4.5.1' },
+  resizedImages: [], compression: null, quantization: null, library: { name: '@gltf-transform', version: '4.5.1' },
 };
 
 /** A runner that records every worker, and optionally answers automatically (asynchronously, like a real worker). */
@@ -122,3 +124,19 @@ export function makeSession(opts: { auto?: boolean; resizeOutcome?: 'result' | '
   });
   return { session, run, clock, urls };
 }
+/**
+ * A real codec for Node tests: sharp decodes and encodes (JPEG, WebP, PNG), so the encode path meets real bytes without a browser.
+ * Straight RGBA both ways, like the canvas codec in the worker.
+ */
+export const sharpCodec: PixelCodec = {
+  async decode(bytes) {
+    const { data, info } = await sharp(bytes).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    return { width: info.width, height: info.height, rgba: new Uint8ClampedArray(data.buffer, data.byteOffset, info.width * info.height * 4).slice() };
+  },
+  async encode(rgba, width, height, mimeType, quality) {
+    const image = sharp(new Uint8Array(rgba.buffer, rgba.byteOffset, rgba.byteLength), { raw: { width, height, channels: 4 } });
+    const q = Math.max(1, Math.round((quality ?? 0.92) * 100));
+    const out = await (mimeType === 'image/jpeg' ? image.removeAlpha().jpeg({ quality: q }) : mimeType === 'image/webp' ? image.webp({ quality: q }) : image.png()).toBuffer();
+    return new Uint8Array(out);
+  },
+};

@@ -11,7 +11,9 @@ import { readSourceModel } from '../analysis/source';
 import { parseGlbContainer } from '../glb';
 import { isNoChange } from './noChange';
 import type { OptimizeRunner, ResizeReply, ResizeRequest, TransformReply, TransformRequest } from './protocol';
-import { planBudgetCandidates } from './reduce';
+import { profileById } from '../profiles/data';
+import { DEFAULT_BUDGETS } from '../settings';
+import { planRun } from './runPlan';
 import { OptimizeSession, type OptimizeStartInput } from './session';
 import { fitDimensions } from './resample';
 import { listTextureRows } from './textureUsage';
@@ -19,6 +21,11 @@ import { optimizeGlb, scanGlb } from './transform';
 import { FakePort, fakeTimers, fixtureInput, flush, STUB_REPORT } from './testKit';
 
 const MiB = 1024 * 1024;
+/** The attempts the planner makes (Custom profile, no cap on the largest side) for these textures, this file size and target. */
+const planFor = (input: OptimizeStartInput, over: { targetMiB: number; floor: 512 | 1024 | 'keep'; cleanup: boolean; originalBytes?: number }) => planRun({
+  budgets: { ...DEFAULT_BUDGETS, fileSizeMiB: over.targetMiB, maxTextureDimension: 8192 }, profile: profileById('custom'), rows: input.rows, originalBytes: over.originalBytes ?? input.bytes.byteLength, renderedTriangles: 1000,
+  cleanup: { dedup: over.cleanup, prune: over.cleanup }, floor: over.floor, overrides: new Map(), resizeAvailable: true,
+});
 interface V { size: number; ok: boolean }
 
 /** Input for a session from any GLB's bytes (the same derivation the application does). */
@@ -103,8 +110,9 @@ describe('F1: the budget does not lose resolution when the original already meet
   it('cleaned lounge, target 1 MiB, lowest allowed 512 px: the original is kept and NO texture is resized', async () => {
     const cleaned = await cleanedLounge();
     const input = inputFor(cleaned);
-    const candidates = planBudgetCandidates(input.rows, 512);
-    expect(candidates.map((c) => c.maxSide)).toEqual([null, 512]); // the 512 px candidate exists: Oak is 1024 px
+    // A plan for a file that does NOT meet the target has the 512 px attempt (Oak is 1024 px); the session must still refuse to use it.
+    const candidates = planFor(input, { targetMiB: 1, floor: 512, cleanup: true, originalBytes: 5 * MiB }).attempts;
+    expect(candidates.map((c) => c.maxSide)).toEqual([null, 512]);
     const run = realRunner();
     const { s } = session(run.runner);
     expect(s.start({ ...input, plan: { targetBytes: MiB, candidates } }).started).toBe(true);
@@ -191,6 +199,25 @@ describe('F1: cases around "the original already meets the target" (stubbed engi
     expect(run.resizeRequests).toHaveLength(0);
   });
 
+  it('the planner says the original meets everything: its only attempt (no caps) runs and nothing is resized', async () => {
+    const run = stubbed([ORIGINAL - 40]);
+    const { s } = session(run.runner);
+    s.start({ ...base, plan: { targetBytes: ORIGINAL + 5000, candidates: [cands[0]!], originalMeetsAll: true } });
+    await settle(s);
+    expect(s.getState().status).toBe('done');
+    expect(run.resizeRequests).toHaveLength(0);
+  });
+
+  it('the file is under the target but a texture exceeds the budget\'s largest side: the base attempt carries the cap and runs', async () => {
+    const run = stubbed([ORIGINAL - 10]);
+    const { s } = session(run.runner);
+    const capped = { label: 'Cleanup + textures capped at 32 px (Budgets)', maxSide: 32, perTexture: new Map([[0, 32], [2, 32]]) };
+    s.start({ ...base, plan: { targetBytes: ORIGINAL + 5000, candidates: [capped], originalMeetsAll: false } });
+    await settle(s);
+    expect(s.getState().status).toBe('done');
+    expect(run.resizeRequests.length).toBeGreaterThan(0);
+  });
+
   it('when the original does NOT meet the target, resizing is still used (unchanged behaviour)', async () => {
     const run = stubbed([ORIGINAL - 10, ORIGINAL - 100]);
     const { s } = session(run.runner);
@@ -220,7 +247,11 @@ describe('F2: the budget works with both cleanup switches off', () => {
     expect(lounge.bytes.byteLength).toBeGreaterThan(target);
     const run = realRunner();
     const { s } = session(run.runner);
-    s.start({ ...lounge, plan: { targetBytes: target, candidates: planBudgetCandidates(lounge.rows, 512), floor: 512 } });
+    // The planner has no cleanup-only attempt when cleanup is off; a hand-made leading one still exercises the skip path.
+    const planned = planFor(lounge, { targetMiB: target / MiB, floor: 512, cleanup: false });
+    expect(planned.attempts.map((a) => a.maxSide)).toEqual([512]);
+    const candidates = [{ label: 'Cleanup only', maxSide: null, perTexture: new Map<number, number>() }, ...planned.attempts];
+    s.start({ ...lounge, plan: { targetBytes: target, candidates, floor: 512 } });
     await settle(s);
     const st = s.getState();
     expect(st.status).toBe('done');

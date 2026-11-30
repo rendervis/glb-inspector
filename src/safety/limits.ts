@@ -8,6 +8,10 @@ export const LIMIT_NAMES = [
   // optimization workflow
   'maxOptimizeMemoryBytes', 'maxConcurrentResizes', 'maxResizeImagePixels', 'maxOptimizeTextures',
   'resizeTaskDeadlineMs', 'optimizeDeadlineMs', 'maxAbandonedParsers',
+  // compressed geometry
+  'decompressDeadlineMs',
+  // Edit mode live preview
+  'editModeMaxTriangles',
   // every accessor the loader may allocate for
   'maxAccessorBytes', 'maxDecodedGeometryBytes',
 ] as const;
@@ -48,6 +52,8 @@ export const HARD_LIMITS: Readonly<Record<LimitName, LimitInfo>> = deepFreeze({
   optimizeDeadlineMs: { value: 180_000, unit: 'ms', rationale: 'Whole optimization run including the verification analysis, which keeps its own limit.' },
   maxAccessorBytes: { value: 128 * MiB, unit: 'bytes', rationale: 'The loader allocates count x components x size bytes for an accessor that has no data (and copies sparse ones), whatever the file size.' },
   maxDecodedGeometryBytes: { value: 512 * MiB, unit: 'bytes', rationale: 'Sum of every accessor the loader may allocate, attributes, morph targets, animation and skin data included.' },
+  decompressDeadlineMs: { value: 30_000, unit: 'ms', rationale: 'Decoding Draco or Meshopt geometry runs in a worker that is terminated after this time; the file is then shown as not decoded.' },
+  editModeMaxTriangles: { value: 2_000_000, unit: 'count', rationale: 'Edit detail keeps the original geometry in a worker and simplifies it on every slider move; above this many triangles to simplify it is not offered.' },
   maxAbandonedParsers: { value: 1, unit: 'count', rationale: 'At most one parser that outlived its deadline is tolerated; further loads are refused until it settles.' },
 });
 

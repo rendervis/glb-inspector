@@ -7,6 +7,8 @@ import { ParserSlot, ReloadRequiredError, RELOAD_MESSAGE, type SlotState } from 
 import { realTimers, withDeadline, AbortedError, DeadlineError, type Timers } from './safety/abortable';
 import { formatLimit, limitValue } from './safety/limits';
 import { preflightContainer } from './safety/preflight';
+import { needsDecompression, type Compression } from './decompress/decompress';
+import type { DecompressRunner } from './decompress/protocol';
 import { formatViolation, type Violation } from './safety/violation';
 import type { ParsedModel } from './sceneIndex';
 import { releaseGpuResources } from './dispose';
@@ -25,7 +27,12 @@ export type RejectionStage = 'size' | 'container' | 'preflight';
 export type InspectorState =
   | { status: 'idle' }
   | { status: 'loading'; fileName: string }
-  | { status: 'ready'; fileName: string; fileSize: number; scene: Object3D; model: ParsedModel; buffer: ArrayBuffer }
+  /**
+   * ileSize is always the size of the file the user opened. For a file with Draco or Meshopt geometry, uffer holds the
+   * PLAIN GLB decoded from it (preview, analysis, optimization and comparison all use it), originalBuffer the bytes as
+   * opened (identity, download) and compression says which codec was decoded.
+   */
+  | { status: 'ready'; fileName: string; fileSize: number; scene: Object3D; model: ParsedModel; buffer: ArrayBuffer; originalBuffer?: ArrayBuffer; compression?: Compression }
   | { status: 'invalid'; fileName: string; fileSize: number | null; errors: string[] }
   | { status: 'blocked'; fileName: string; fileSize: number; references: ExternalReference[]; buffer: ArrayBuffer }
   /**
@@ -49,12 +56,24 @@ export interface OptimizedPreview {
   buffer: ArrayBuffer;
 }
 
+/** The version on screen: `bytes` are plain GLB bytes; `fileSize` is the size of the file as the user knows it (opened or produced). */
+export interface ShownSource {
+  kind: 'original' | 'copy';
+  variant: PreviewVariant;
+  bytes: ArrayBuffer;
+  fileName: string;
+  fileSize: number;
+}
+
 type PreviewListener = (variant: PreviewVariant, optimized: OptimizedPreview | null) => void;
 
 export interface ControllerOptions {
   timers?: Timers;
   readDeadlineMs?: number;
   parseDeadlineMs?: number;
+  /** Decodes compressed geometry (a worker in the app). Without it a compressed file is shown as not decoded. */
+  decompress?: DecompressRunner;
+  decompressDeadlineMs?: number;
 }
 
 interface Request {
@@ -80,6 +99,8 @@ export class InspectorController {
   private readonly timers: Timers;
   private readonly readDeadlineMs: number;
   private readonly parseDeadlineMs: number;
+  private readonly decompress: DecompressRunner | null;
+  private readonly decompressDeadlineMs: number;
   private pending: Request | null = null;
   private running = false;
   private active: AbortController | null = null;
@@ -92,6 +113,8 @@ export class InspectorController {
     this.timers = options.timers ?? realTimers;
     this.readDeadlineMs = options.readDeadlineMs ?? limitValue('readDeadlineMs');
     this.parseDeadlineMs = options.parseDeadlineMs ?? limitValue('parseDeadlineMs');
+    this.decompress = options.decompress ?? null;
+    this.decompressDeadlineMs = options.decompressDeadlineMs ?? limitValue('decompressDeadlineMs');
     this.slot = new ParserSlot(parse, { timers: this.timers, releaseLate: (model) => this.release(model.scene) });
   }
 
@@ -124,6 +147,17 @@ export class InspectorController {
   }
   getVariant(): PreviewVariant {
     return this.variant;
+  }
+  /**
+   * The version on screen as plain bytes (R12.1, R12.2): the Optimized_Copy's buffer while the copy is shown, otherwise the
+   * Original's plain buffer. It only reads slots that already exist, so it holds no bytes of its own. Null without an open model.
+   */
+  shownSource(): ShownSource | null {
+    if (this.state.status !== 'ready') return null;
+    if (this.variant === 'optimized' && this.optimized) {
+      return { kind: 'copy', variant: 'optimized', bytes: this.optimized.buffer, fileName: this.optimized.fileName, fileSize: this.optimized.fileSize };
+    }
+    return { kind: 'original', variant: 'original', bytes: this.state.buffer, fileName: this.state.fileName, fileSize: this.state.fileSize };
   }
   /** The scene that should be on screen: the original, or the optimized copy when that variant is selected. */
   displayedScene(): Object3D | null {
@@ -295,13 +329,23 @@ export class InspectorController {
       return;
     }
 
+    // Compressed geometry is decoded into a plain GLB first; everything below works on the plain bytes.
+    let plain = buffer;
+    let compression: Compression | undefined;
+    if (needsDecompression(analysis.container.json)) {
+      const decoded = await this.decode(id, abort, name, fileSize, buffer);
+      if (!decoded) return;
+      plain = decoded.plain;
+      compression = decoded.compression;
+    }
+
     // One underlying parse at a time. Cancelling the wait never frees the slot: only the parser settling does, so
     // abandoned work cannot pile up (see parserSlot.ts).
     this.active = abort;
     let parsed: ParsedModel;
     try {
       const lease = await this.slot.acquire(abort.signal);
-      parsed = await lease.parse(buffer, this.parseDeadlineMs, abort.signal);
+      parsed = await lease.parse(plain, this.parseDeadlineMs, abort.signal);
     } catch (error) {
       if (this.active === abort) this.active = null;
       if (this.superseded(id) || error instanceof AbortedError) return;
@@ -311,12 +355,48 @@ export class InspectorController {
         : `The model could not be loaded: ${describe(error)}`;
       this.setState({ status: 'error', fileName: name, fileSize, message, buffer });
       return;
-    }    if (this.active === abort) this.active = null;
+    }
+    if (this.active === abort) this.active = null;
     if (this.superseded(id)) {
       this.release(parsed.scene); // superseded while parsing: it was never shown, nobody else will release it
       return;
     }
-    this.setState({ status: 'ready', fileName: name, fileSize, scene: parsed.scene, model: parsed, buffer });
+    this.setState({
+      status: 'ready', fileName: name, fileSize, scene: parsed.scene, model: parsed, buffer: plain,
+      ...(compression ? { originalBuffer: buffer, compression } : {}),
+    });
+  }
+
+  /**
+   * Decodes the compressed geometry and checks the plain result again (container and Preflight), so the plain bytes are
+   * held to the same limits as any file. Sets the final state itself and returns null when the file cannot go on.
+   */
+  private async decode(id: number, abort: AbortController, name: string, fileSize: number, original: ArrayBuffer): Promise<{ plain: ArrayBuffer; compression: Compression } | null> {
+    const fail = (reason: string) => {
+      this.setState({ status: 'error', fileName: name, fileSize, message: `The compressed geometry could not be decoded: ${reason}`, buffer: original });
+      return null;
+    };
+    if (!this.decompress) return fail('decoding is not available in this build.');
+    this.active = abort;
+    let outcome;
+    try {
+      outcome = await this.decompress(original, { signal: abort.signal, deadlineMs: this.decompressDeadlineMs });
+    } catch (error) {
+      if (this.active === abort) this.active = null;
+      if (this.superseded(id) || error instanceof AbortedError) return null;
+      return fail(describe(error));
+    }
+    if (this.active === abort) this.active = null;
+    if (this.superseded(id)) return null;
+    if (!outcome.ok) return fail(outcome.message);
+    const plain = outcome.bytes;
+    const again = analyzeGlb(plain);
+    if (again.kind === 'invalid') return fail(`the decoded file is not valid: ${again.errors.join(' ')}`);
+    if (again.kind === 'rejected') { this.reject(name, fileSize, 'preflight', again.violations, []); return null; }
+    if (again.kind === 'blocked') return fail('the decoded file refers to external resources.');
+    const violations = preflightContainer(plain, again.container).violations;
+    if (violations.length > 0) { this.reject(name, fileSize, 'preflight', violations, []); return null; }
+    return { plain, compression: outcome.codec };
   }
 
   private reject(fileName: string, fileSize: number | null, stage: RejectionStage, violations: Violation[], references: ExternalReference[]): void {

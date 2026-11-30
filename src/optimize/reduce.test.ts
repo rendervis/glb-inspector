@@ -5,8 +5,12 @@ import { measureGlb } from '../analysis/measure';
 import { runKhronosValidator } from '../analysis/validatorAdapter';
 import type { StartAnalysis } from '../analysisSession';
 import { parseGlbContainer } from '../glb';
-import { explainResult, hasVariants, parseBudgetMiB, planBudgetCandidates, preservationProof, resultHeadline, sizeBreakdown, sizeBreakdownOf } from './reduce';
+import { profileById } from '../profiles/data';
+import { DEFAULT_BUDGETS } from '../settings';
+import { explainResult, hasVariants, preservationProof, resultHeadline, sizeBreakdown, sizeBreakdownOf } from './reduce';
+import { planRun } from './runPlan';
 import type { SemanticReport } from './semantics';
+import type { ResizePreset } from './stripOptions';
 import type { BudgetOutcome } from './session';
 import { optimizeGlb } from './transform';
 import { row } from '../ui/stripTestKit';
@@ -14,30 +18,28 @@ import { createVerifier } from './verify';
 
 const jsonOf = (glb: Uint8Array) => { const p = parseGlbContainer(toArrayBuffer(glb)); if (!p.ok) throw new Error('bad'); return p.container.json; };
 
-describe('the candidates the budget mode tries', () => {
+/** The attempts of a run for these textures: a file over its target, no cap on the largest side (the ladder alone). */
+const ladder = (rows: ReturnType<typeof row>[], floor: ResizePreset, cleanup = true) => planRun({
+  budgets: { ...DEFAULT_BUDGETS, fileSizeMiB: 1, maxTextureDimension: 8192 }, profile: profileById('custom'), rows, originalBytes: 5 * 1024 * 1024, renderedTriangles: 1000,
+  cleanup: { dedup: cleanup, prune: cleanup }, floor, overrides: new Map(), resizeAvailable: true,
+}).attempts;
+
+describe('the attempts a run tries', () => {
   it('cleanup first, then at most three smaller presets, never below the floor and never at or above the current size', () => {
     const big = [row(0, { width: 4096, height: 4096 }), row(1, { width: 1024, height: 512 })];
-    expect(planBudgetCandidates(big, 512).map((c) => c.maxSide)).toEqual([null, 2048, 1024, 512]);
-    expect(planBudgetCandidates(big, 1024).map((c) => c.maxSide)).toEqual([null, 2048, 1024]);
-    expect(planBudgetCandidates([row(0, { width: 8192, height: 8192 })], 512).map((c) => c.maxSide)).toEqual([null, 4096, 2048, 1024]); // max three
-    expect(planBudgetCandidates([row(0, { width: 1024, height: 1024 })], 512).map((c) => c.maxSide)).toEqual([null, 512]); // 1024 would not shrink it
-    expect(planBudgetCandidates([row(0, { width: 400, height: 400 })], 512).map((c) => c.maxSide)).toEqual([null]); // already small: never enlarged
-    expect(planBudgetCandidates(big, 'keep').map((c) => c.maxSide)).toEqual([null]); // resizing not allowed
+    expect(ladder(big, 512).map((c) => c.maxSide)).toEqual([null, 2048, 1024, 512]);
+    expect(ladder(big, 1024).map((c) => c.maxSide)).toEqual([null, 2048, 1024]);
+    expect(ladder([row(0, { width: 8192, height: 8192 })], 512).map((c) => c.maxSide)).toEqual([null, 4096, 2048, 1024]); // max three
+    expect(ladder([row(0, { width: 1024, height: 1024 })], 512).map((c) => c.maxSide)).toEqual([null, 512]); // 1024 would not shrink it
+    expect(ladder([row(0, { width: 400, height: 400 })], 512).map((c) => c.maxSide)).toEqual([null]); // already small: never enlarged
+    expect(ladder(big, 'keep').map((c) => c.maxSide)).toEqual([null]); // resizing not allowed
   });
   it('the cleanup attempt resizes nothing; a resolution attempt covers only resizable textures', () => {
-    const c = planBudgetCandidates([row(0, { width: 4096, height: 4096 }), row(1, { width: 4096, height: 4096, resizable: false, reason: 'x' })], 2048);
+    const c = ladder([row(0, { width: 4096, height: 4096 }), row(1, { width: 4096, height: 4096, resizable: false, reason: 'x' })], 2048);
     expect(c[0]!.perTexture.size).toBe(0);
     expect([...c[1]!.perTexture]).toEqual([[0, 2048]]);
   });
-  it('parses the maximum file size in MiB', () => {
-    expect(parseBudgetMiB('0.5')).toEqual({ bytes: 524288, error: null });
-    expect(parseBudgetMiB('1,5').bytes).toBe(1572864);
-    expect(parseBudgetMiB('').error).toMatch(/Enter/);
-    expect(parseBudgetMiB('abc').error).toMatch(/number/);
-    expect(parseBudgetMiB('0').error).toMatch(/above 0/);
-  });
 });
-
 describe('what the file is made of', () => {
   it('lounge chair: unique embedded image bytes plus "other model data" add up to the file size', () => {
     const glb = buildLoungeChairGlb();
@@ -115,6 +117,30 @@ describe('the measured result in words', () => {
   it('says when resizing was not allowed, and states plainly when the copy is not smaller', () => {
     expect(explainResult({ ...base, budget: budget({ attempts: [budget().attempts[0]!], chosen: 0 }), floor: 'keep', breakdown: null }).join('\n')).toMatch(/Texture resizing was not allowed/);
     expect(explainResult({ ...base, smaller: false, budget: null, floor: null, breakdown: null }).join('\n')).toMatch(/The copy is not smaller than the original/);
+  });
+  it('closing 0.5.1: with no copy written (original kept) nothing is said about a copy', () => {
+    const kept = budget({ targetBytes: 1_000_000, met: true, chosen: null, attempts: [{ ...budget().attempts[0]!, outcome: 'skipped', outputBytes: null, reason: 'Cleanup is switched off, so this attempt has nothing to do.' }] });
+    const lines = explainResult({ ...base, applied: [], removed: null, smaller: false, copyWritten: false, budget: kept, floor: 512, breakdown: null }).join('\n');
+    expect(lines).toMatch(/Original already meets the target/);
+    expect(lines).not.toMatch(/The copy is not smaller/);
+    expect(lines).not.toMatch(/serialization/);
+  });
+  it('closing 0.5.1: a reason that already ends with a period is not given a second one', () => {
+    const kept = budget({ attempts: [{ ...budget().attempts[0]!, outcome: 'skipped', outputBytes: null, reason: 'Cleanup is switched off, so this attempt has nothing to do.' }] });
+    const lines = explainResult({ ...base, budget: kept, floor: 512, breakdown: null });
+    expect(lines.some((l) => /nothing to do\.$/.test(l))).toBe(true);
+    expect(lines.some((l) => /\.\.$/.test(l))).toBe(false);
+  });
+});
+
+describe('closing 0.5.1: attempt labels follow the operations', () => {
+  const big = [row(0, { width: 4096, height: 4096 })];
+  it('with cleanup off the resize attempts do not mention cleanup', () => {
+    const labels = ladder(big, 1024, false).map((c) => c.label);
+    expect(labels).toEqual(['Textures at most 2048 px', 'Textures at most 1024 px']);
+  });
+  it('with cleanup on the labels are unchanged', () => {
+    expect(ladder(big, 1024, true).map((c) => c.label)).toEqual(['Cleanup only (texture resolution kept)', 'Cleanup + textures at most 2048 px', 'Cleanup + textures at most 1024 px']);
   });
 });
 

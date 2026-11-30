@@ -17,8 +17,14 @@ for (const f of readdirSync(join(dist, 'assets')).filter((n) => n.endsWith('.js'
   const text = readFileSync(join(dist, 'assets', f), 'utf8');
   for (const marker of ['@img/sharp', 'ndarray-pixels-node', 'sharp-win32', 'sharp.node']) if (text.includes(marker)) problems.push(f + ' contains ' + marker);
 }
+// Draco decoder/encoder WebAssembly must be served from the app origin, and no codec may reference an external host.
+for (const f of ['draco_decoder_gltf.wasm', 'draco_encoder.wasm']) if (!existsSync(join(dist, 'draco', f))) problems.push(`dist/draco/${f} is missing`);
+for (const f of readdirSync(join(dist, 'assets')).filter((n) => n.endsWith('.js'))) {
+  const text = readFileSync(join(dist, 'assets', f), 'utf8');
+  for (const host of ['gstatic', 'unpkg', 'jsdelivr']) if (text.includes(host)) problems.push(f + ' references ' + host);
+}
 if (problems.length > 0) {
   console.error('check-dist failed:\n- ' + problems.join('\n- '));
   process.exit(1);
 }
-console.log('check-dist: header art delivered as optimized WebP; source PNG not shipped; no sharp or ndarray-pixels loader in the bundle.');
+console.log('check-dist: header art delivered as optimized WebP; source PNG not shipped; no sharp or ndarray-pixels loader in the bundle; Draco wasm present in dist/draco; no external codec host.');

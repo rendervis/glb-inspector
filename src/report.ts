@@ -2,11 +2,17 @@
 // It never certifies AR compatibility or catalog readiness, and it lists everything that was not checked.
 import type { Coverage, Finding, Metrics, ValidatorSummary } from './analysis/types';
 import type { Inspection } from './inspection';
-import type { Budgets } from './settings';
+import type { ProofStatus } from './optimize/reduce';
+import { destinationLabel } from './profiles/destination';
+import { destinationResultFor, type ResultLabel, type ShownVersionLabel } from './profiles/verdictResult';
+import type { Verdict } from './profiles/evaluate';
+import type { VerdictStatus } from './profiles/evaluate';
+import type { ProfileId, Rule, RuleKind } from './profiles/types';
+import type { Budgets, Destination } from './settings';
 import { APP_VERSION } from './version';
 
 export const REPORT_SCHEMA = 'glb-inspector.report';
-export const REPORT_SCHEMA_VERSION = 1;
+export const REPORT_SCHEMA_VERSION = 3;
 
 export const REPORT_DISCLAIMER =
   'These are automated checks only. They do not certify that a model looks correct, is AR-compatible, or is ready for any catalog. ' +
@@ -28,6 +34,44 @@ export interface ReportCheck {
   coverage: Coverage;
   reason?: string;
   findingIds: string[];
+}
+
+export interface ReportDestination {
+  id: ProfileId;
+  label: string;
+  /** Present when a Custom destination was based on a profile. */
+  basedOn?: ProfileId;
+  rules: Array<{ ruleId: string; label: string; kind: RuleKind; status: 'pass' | 'fail' | 'unknown'; value: string | null; limit: string | null; source: Rule['source'] }>;
+  /** Latest read date among the published sources; null when every rule is a tool recommendation. */
+  rulesRead: string | null;
+}
+
+/** The destination result as shown on screen: one of three labels, the reasons behind it and the scope note. */
+export interface ReportResult {
+  label: ResultLabel;
+  /** The stable status identifier, kept next to the label. */
+  status: VerdictStatus;
+  reasons: string[];
+  scopeNote: string;
+}
+
+/** Builds the report result from the same function the screen uses, so the label and reasons always match. */
+export function reportResultFor(v: Verdict, destinationLabelText: string, shown: ShownVersionLabel, validator: ValidatorSummary | null): ReportResult {
+  const r = destinationResultFor(v, destinationLabelText, shown, validator);
+  return { label: r.label, status: v.status, reasons: r.reasons.map((x) => x.text), scopeNote: r.sourceNote };
+}
+
+/** The verified copy, when one exists. */
+export interface ReportCopy {
+  fileName: string;
+  bytes: number;
+  originalBytes: number | null;
+  verdict: VerdictStatus | null;
+  /** Label, reasons and scope note for the copy; absent when the copy was not checked against the destination. */
+  result?: ReportResult;
+  proof: Array<{ id: string; status: ProofStatus }>;
+  /** The "What was done" lines. */
+  changes: string[];
 }
 
 export interface Report {
@@ -54,6 +98,12 @@ export interface Report {
   validator: ValidatorSummary | null;
   limitations: string[];
   disclaimer: string;
+  /** Present when the inspection has a verdict for a destination profile. */
+  destination?: ReportDestination;
+  verdict?: VerdictStatus;
+  /** Label, reasons and scope note for the original, the same as on screen. */
+  result?: ReportResult;
+  copy?: ReportCopy;
 }
 
 export interface ReportInput {
@@ -61,9 +111,12 @@ export interface ReportInput {
   budgets: Budgets;
   /** ISO timestamp; injected so the report builder stays pure. */
   generatedAt: string;
+  /** The selected destination; supplies the label and basedOn. */
+  destination?: Destination;
+  copy?: ReportCopy | null;
 }
 
-export function buildReport({ inspection, budgets, generatedAt }: ReportInput): Report {
+export function buildReport({ inspection, budgets, generatedAt, destination, copy }: ReportInput): Report {
   // Anything still pending when exported is reported as not checked, never as passed.
   const checks: ReportCheck[] = inspection.checks.map((c) => ({
     id: c.id, title: c.title, group: c.group,
@@ -97,12 +150,34 @@ export function buildReport({ inspection, budgets, generatedAt }: ReportInput): 
     validator: inspection.validator,
     limitations: [...inspection.limitations, ...STATIC_LIMITATIONS],
     disclaimer: REPORT_DISCLAIMER,
+    ...destinationSection(inspection, destination),
+    ...(copy ? { copy } : {}),
+  };
+}
+
+function destinationSection(inspection: Inspection, destination?: Destination): { destination?: ReportDestination; verdict?: VerdictStatus; result?: ReportResult } {
+  const v = inspection.verdict;
+  if (!v) return {};
+  const d: Destination = destination ?? { id: v.profile };
+  const basedOn = d.id === 'custom' ? d.basedOn : undefined;
+  return {
+    destination: {
+      id: d.id, label: destinationLabel(d), ...(basedOn ? { basedOn } : {}),
+      rules: v.results.map((r) => ({ ruleId: r.ruleId, label: r.label, kind: r.kind, status: r.status, value: r.value, limit: r.limit, source: r.source })),
+      rulesRead: v.rulesRead,
+    },
+    verdict: v.status,
+    result: reportResultFor(v, destinationLabel(d), 'Original', inspection.validator),
   };
 }
 
 export function reportFileName(modelName: string): string {
   const base = modelName.replace(/\.(glb|gltf)$/i, '').replace(/[^\w.\- ]+/g, '_').trim() || 'model';
   return `${base}.inspection.json`;
+}
+
+export function reportHtmlFileName(modelName: string): string {
+  return reportFileName(modelName).replace(/\.json$/, '.html');
 }
 
 export function serializeReport(report: Report): string {

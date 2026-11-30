@@ -30,6 +30,8 @@ GLB Inspector opens files you choose, entirely inside your browser tab. A hostil
 | `optimizeDeadlineMs` | 180 s | Whole optimization run including the verification analysis, which keeps its own limit. |
 | `maxAccessorBytes` | 128 MiB | The loader allocates count x components x size bytes for an accessor that has no data (and copies sparse ones), whatever the file size. |
 | `maxDecodedGeometryBytes` | 512 MiB | Sum of every accessor the loader may allocate, attributes, morph targets, animation and skin data included. |
+| `decompressDeadlineMs` | 30 s | Decoding Draco or Meshopt geometry runs in a worker that is terminated after this time; the file is then shown as not decoded. |
+| `editModeMaxTriangles` | 2,000,000 | Edit detail keeps the original geometry in a worker and simplifies it on every slider move; above this many triangles to simplify it is not offered. |
 | `maxAbandonedParsers` | 1 | At most one parser that outlived its deadline is tolerated; further loads are refused until it settles. |
 
 The numbers are conservative engineering choices, not measurements of any particular device. They are deliberately lower than what a high-end desktop could handle.
@@ -51,7 +53,7 @@ The numbers are conservative engineering choices, not measurements of any partic
 
 ## Indeterminate estimates are refused
 
-If a size cannot be bounded before decoding, the file is refused for preview and says why. That covers KTX2/Basis images, Draco and meshopt compressed geometry, images whose header cannot be read, and accessors without a usable count. (The viewer does not include those decoders anyway.) The analysis worker itself only refuses files that exceed a limit, because it never decodes such data.
+If a size cannot be bounded before decoding, the file is refused for preview and says why. That covers KTX2/Basis images, images whose header cannot be read, and accessors without a usable count. Draco and Meshopt geometry is different: its decoded size is bounded from the accessor counts (Draco) or from count x byte stride (Meshopt) before anything is decoded, and a file over the limits is refused. Only then is it decoded, in the decompress worker (see the last section).
 
 ## What is NOT protected
 
@@ -82,7 +84,7 @@ The workflow works on **a copy**; the original bytes are only ever copied, never
 | --- | --- | --- |
 | Share exact duplicate data | `dedup` from `@gltf-transform/functions` for **accessor and image payloads only** | Materials and meshes are never merged, even with equal values and an equal name or no name: each assigned material slot and each part stays a separate identity a configurator can change; the hierarchy is not flattened |
 | Remove data nothing uses | `prune` for accessors, meshes, materials and textures that nothing refers to (plus the orphaned primitives of a removed mesh) | Nodes, skins, cameras and animations are never removed; UV sets, tangents, extras and solid-colour textures are kept |
-| Texture resizing | Only the textures the user picks, to a maximum side the user types; aspect ratio kept; never enlarged; PNG stays PNG and JPEG stays JPEG | No new codec (no Draco, KTX2, WebP); no format conversion; no resizing of a packed or normal map that has transparency |
+| Texture resizing | Only the textures the user picks, to a maximum side the user types; aspect ratio kept; never enlarged; PNG stays PNG and JPEG stays JPEG | No KTX2; no format change unless the re-encoded image passes a measured tolerance for its role (colour, normal, packed, mask, blend); WebP only when the browser really produces it and the destination allows it; no resizing of a packed or normal map that has transparency |
 
 Everything is checked against a fixed allow-list **before** anything is rewritten: the file is refused, naming the item and where it is, if it declares or uses any extension other than the 12 the module can preserve (`KHR_materials_unlit`, `_emissive_strength`, `_ior`, `_specular`, `_clearcoat`, `_sheen`, `_transmission`, `_volume`, `_variants`, `KHR_texture_transform`, `KHR_lights_punctual`, `KHR_mesh_quantization`), has images that are not PNG or JPEG, or refers to external files. The library would otherwise drop unknown extensions silently.
 
@@ -107,7 +109,7 @@ What this does **not** protect:
 - The optimized copy is parsed for preview on the **main thread**, like any file. The same limits apply to it, but a Web Worker does not protect main-thread parsing or GPU memory.
 - Canvas decoding of an image happens in a worker, but a browser may still use a lot of memory for a large image; `maxResizeImagePixels` bounds this, and larger images are listed but not resized.
 - A canvas stores colours premultiplied, so a resized image is **read back and compared** with what was intended before it is accepted (exact for opaque PNG and for alpha; a measured bound for colour under transparency; a mean-error bound for JPEG). If the check fails, or the result would not be smaller, the original image is kept and the reason is shown.
-- Out of scope in this version, and with no working control: geometry simplification, UV repair and topology repair.
+- Out of scope in this version, and with no working control: UV unwrapping or repacking, texture re-baking, quad output, USDZ and any backend. Topology repair is not offered either.
 
 ## Surface diagnostics are bounded
 
@@ -119,3 +121,29 @@ Every node that draws a mesh is its own part, so a mesh reused by 6,000 nodes is
 ## Fit to a file-size budget
 
 The budget workflow tries up to four candidates one after another (cleanup only, then at most three smaller preset resolutions) inside ONE run: one `optimizeDeadlineMs` timer (not one per attempt), one memory meter and one estimate that also counts the copy kept between attempts (never larger than the original). Every candidate is made from the original bytes and the original image bytes; a candidate is verified like any copy (the same gate and the same session export rule) and a copy that fails verification is never kept. The run stops at the first verified copy at or under the target, and when the original already meets the target only the lossless cleanup attempt is made (no resolution is ever traded for a target that is already met). Cancel, the deadline, a failure and opening another file terminate every worker, clear every timer and release every buffer, including the kept copy. The target is not guaranteed and the explanation uses only evidence (for example "Other model data alone is above the target"), never an assumption.
+
+## WebAssembly codecs and the Content-Security-Policy
+
+Compressed geometry (Draco, Meshopt) and mesh simplification run as WebAssembly inside our own Web Workers. For that the page's `script-src` is `'self' 'wasm-unsafe-eval'`. Nothing else in the policy changed.
+
+- `'wasm-unsafe-eval'` allows the browser to compile and instantiate WebAssembly. It does **not** allow JavaScript `eval`, `new Function`, inline scripts or scripts from other origins; those stay blocked.
+- The codecs are bundled and served from the app origin. `meshoptimizer` embeds its WebAssembly in its JavaScript. The Draco `.wasm` files are copied by `scripts/copy-draco.mjs` to `public/draco/` and delivered as `dist/draco/`, and are loaded with a path relative to the app's base URL. No CDN or external URL is used; `npm run build` fails (`scripts/check-dist.mjs`) if the Draco files are missing or a bundle names an external codec host.
+- three.js `DRACOLoader` is not used. It starts its worker from a `blob:` URL, which `worker-src 'self'` forbids. Draco files are decompressed in our own worker instead.
+
+- Draco and Meshopt geometry is decoded in its own worker (`decompressDeadlineMs`) only after the preflight has bounded the decoded size; the plain result goes through the preflight again. A file that cannot be decoded in time is shown as not decoded and is never previewed.
+
+## Workers are network-locked, and the one same-origin read
+
+Every worker (analysis, resize and encode, semantic comparison, transform, decompress, simplify) imports `src/analysis/lockdownWorker.ts` first. It disables the worker's own network primitives (`fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `importScripts`, `WebTransport`), so a library or a crafted file cannot make a request from a worker.
+
+The Draco decoder and encoder need their `.wasm` file. `src/optimize/sameOriginFetch.ts` is imported **before** the lockdown and captures `fetch` for that one purpose: `sameOriginBytes` reads only `BASE_URL + draco/<name>.wasm` from the app origin, and refuses any other path, any other origin, a query string or credentials, and does not follow redirects. The bytes are handed to the codec as a buffer. Meshopt needs no read because its WebAssembly is embedded in its JavaScript.
+
+## Edit detail and compressed files: limits that apply
+
+- `decompressDeadlineMs` (30 s) ends the decompress worker. A file whose geometry was not decoded in time is shown as not decoded, never previewed, and the original bytes are not replaced.
+- A decoded (plain) copy is made only for preview, analysis and comparison. The download of an unchanged original is the original bytes.
+- `editModeMaxTriangles` (2,000,000) bounds Edit detail. The simplify worker holds the original geometry and answers one request at a time (calls are throttled to at most one every 250 ms while the slider moves, with one more at rest; each carries the session, target and request number, a result that does not match the current ones is dropped, and an error keeps the last good preview); the on-screen result is labelled "Edit preview, not verified" and cannot be downloaded. Apply runs the normal Create run, which verifies the copy; Discard restores the previous state.
+- Anything a step changes must be listed in the expected-change manifest (images and MIME types, geometry with its tolerance, UV mapping, placement, compression). A change that is not listed, or that is outside its tolerance, blocks the export.
+- **UV edits** are baked into plain float TEXCOORD data. The manifest lists each edited primitive with its matrix, and verification requires the written UVs to equal the expected values within a float tolerance, every other primitive (including one that shared the original accessor, which is split first) to stay exactly the same, and any unlisted UV change to fail. A non-finite value is refused. The edit is refused for quantized, sparse, Draco or Meshopt UVs, for a different UV set per texture slot and for an existing `KHR_texture_transform`. No UV changes happen before Apply.
+- **Placement (Set pivot, Move object, Fix units)** is listed in the manifest and checked by measuring the copy's world bounds: the chosen anchor point must lie at the origin plus the Move offset within 1 cm. It writes only the transforms of the root nodes, is refused for animated roots, skins outside the roots and approximate bounds, and is never chosen automatically.
+- **WebP colour profile.** Chrome's WebP encoder writes an ICCP (sRGB) chunk. glTF ignores embedded profiles and the Khronos validator reports them, so `src/optimize/webpClean.ts` removes the chunk from re-encoded WebP images; the pixels are not touched and the image is still compared with its tolerance.

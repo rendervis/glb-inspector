@@ -1,15 +1,16 @@
 {
   "name": "glb-inspector",
-  "version": "0.5.1",
+  "version": "0.6.2",
   "private": true,
   "license": "MIT",
   "description": "Browser-based GLB inspection tool for ecommerce catalog readiness",
   "type": "module",
   "scripts": {
     "samples": "node scripts/generate-samples.mjs",
-    "predev": "npm run samples",
+    "draco": "node scripts/copy-draco.mjs",
+    "predev": "npm run samples && npm run draco",
     "dev": "vite",
-    "prebuild": "npm run samples",
+    "prebuild": "npm run samples && npm run draco",
     "build": "tsc --noEmit && vite build",
     "postbuild": "node scripts/check-dist.mjs",
     "optimize-header-art": "node scripts/optimize-header-art.mjs",
@@ -23,7 +24,9 @@
     "@gltf-transform/core": "4.5.1",
     "@gltf-transform/extensions": "4.5.1",
     "@gltf-transform/functions": "4.5.1",
+    "draco3dgltf": "1.5.9",
     "gltf-validator": "2.0.0-dev.3.10",
+    "meshoptimizer": "1.3.0",
     "three": "0.172.0"
   },
   "devDependencies": {

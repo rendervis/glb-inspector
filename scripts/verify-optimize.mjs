@@ -7,8 +7,8 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import sharp from 'sharp';
-import { countPixels, runHarness, sleep } from './browserHarness.mjs';
-import { buildTextureProbeGlb, buildUnsupportedOptimizeGlb } from './fixtures.mjs';
+import { countPixels, diffFraction, runHarness, sleep } from './browserHarness.mjs';
+import { buildAnimatedRootGlb, buildNormalMappedUvGlb, buildUvFlowsGlb, buildInstancedGlb, buildTransformedGlb, buildTextureProbeGlb, buildUnsupportedOptimizeGlb } from './fixtures.mjs';
 import { encodePng, decodePng } from './pngTools.mjs';
 
 const mode = process.argv[2] === 'dev' ? 'dev' : 'preview';
@@ -29,8 +29,47 @@ function glbImages(glb) {
   });
 }
 
-await runHarness({ mode, noCsp, root, globalTimeoutMs: 8 * 60 * 1000, body: async (ctx) => {
-  const { send, evalJs, shot, chooseFile, until, check, canaryHits, requests, unexpected, work, BASE } = ctx;
+/** World-space bounds {min, max} of the default scene of a GLB (float POSITION data, node TRS, no instancing), read without any library. */
+function glbWorldBounds(glb) {
+  const dv = new DataView(glb.buffer, glb.byteOffset, glb.byteLength);
+  const jsonLen = dv.getUint32(12, true);
+  const json = JSON.parse(Buffer.from(glb.subarray(20, 20 + jsonLen)).toString('utf8'));
+  const binStart = 20 + jsonLen + 8;
+  const mul = (a, b) => { const o = new Array(16).fill(0); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) for (let k = 0; k < 4; k++) o[c * 4 + r] += a[k * 4 + r] * b[c * 4 + k]; return o; };
+  const local = (n) => {
+    if (n.matrix) return n.matrix;
+    const [x, y, z, w] = n.rotation ?? [0, 0, 0, 1], [sx, sy, sz] = n.scale ?? [1, 1, 1], [tx, ty, tz] = n.translation ?? [0, 0, 0];
+    return [(1 - 2 * (y * y + z * z)) * sx, 2 * (x * y + z * w) * sx, 2 * (x * z - y * w) * sx, 0, 2 * (x * y - z * w) * sy, (1 - 2 * (x * x + z * z)) * sy, 2 * (y * z + x * w) * sy, 0,
+      2 * (x * z + y * w) * sz, 2 * (y * z - x * w) * sz, (1 - 2 * (x * x + y * y)) * sz, 0, tx, ty, tz, 1];
+  };
+  const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+  const visit = (i, parent) => {
+    const n = json.nodes[i], m = mul(parent, local(n));
+    if (n.mesh !== undefined) {
+      for (const p of json.meshes[n.mesh].primitives) {
+        const acc = json.accessors[p.attributes.POSITION], view = json.bufferViews[acc.bufferView];
+        if (acc.componentType !== 5126) throw new Error('glbWorldBounds reads float positions only');
+        const stride = view.byteStride ?? 12, base = binStart + (view.byteOffset ?? 0) + (acc.byteOffset ?? 0);
+        for (let v = 0; v < acc.count; v++) {
+          const o = base + v * stride, x = dv.getFloat32(o, true), y = dv.getFloat32(o + 4, true), z = dv.getFloat32(o + 8, true);
+          for (let k = 0; k < 3; k++) { const w = m[k] * x + m[4 + k] * y + m[8 + k] * z + m[12 + k]; if (w < min[k]) min[k] = w; if (w > max[k]) max[k] = w; }
+        }
+      }
+    }
+    for (const c of n.children ?? []) visit(c, m);
+  };
+  const I = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  for (const r of json.scenes[json.scene ?? 0].nodes) visit(r, I);
+  return { min, max };
+}
+/** The point of a box an anchor puts at the origin (Keep original = the origin itself). */
+const anchorPoint = (kind, b, custom = [0, 0, 0]) => {
+  const c = [0, 1, 2].map((k) => (b.min[k] + b.max[k]) / 2);
+  return kind === 'floor' ? [c[0], b.min[1], c[2]] : kind === 'wall' ? [c[0], c[1], b.min[2]] : kind === 'ceiling' ? [c[0], b.max[1], c[2]] : kind === 'custom' ? [0, 1, 2].map((k) => b.min[k] + custom[k]) : [0, 0, 0];
+};
+
+await runHarness({ mode, noCsp, root, globalTimeoutMs: 20 * 60 * 1000, body: async (ctx) => {
+  const { send, evalJs, shot, chooseFile, until, check, skip, canaryHits, requests, unexpected, work, BASE } = ctx;
 
   // ---- fixtures -------------------------------------------------------------------------------------------------------
   const W = 256, H = 128;
@@ -77,11 +116,17 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 8 * 60 * 1000, body: asyn
   const waitOpt = (s, t = 60000) => until(async () => (await optState()) === s, `optimize state ${s}`, t);
   const camera = () => evalJs(`JSON.stringify(window.__viewerDebug.camera())`);
   const modelCount = () => evalJs(`window.__viewerDebug.modelCount()`);
-  const rect = () => evalJs(`(() => { const r = document.getElementById('viewer-canvas').getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; })()`);
+  const rect = () => evalJs(`(() => { const r = document.getElementById('viewer-canvas').getBoundingClientRect(); return [r.x + scrollX, r.y + scrollY, r.width, r.height]; })()`);
   const same = (a, b, tol = 2) => a.every((v, i) => Math.abs(v - b[i]) <= tol);
   const loadPage = async () => {
-    await send('Page.navigate', { url: `${BASE}/?debug=1` });
-    await until(async () => (await evalJs('document.readyState')) === 'complete' && (await evalJs(`!!window.__optimizeDebug && !!window.__viewerDebug`)), 'page ready');
+    const navigate = async () => {
+      await send('Page.navigate', { url: `${BASE}/?debug=1` });
+      await until(async () => (await evalJs('document.readyState')) === 'complete' && (await evalJs(`!!window.__optimizeDebug && !!window.__viewerDebug`)), 'page ready');
+    };
+    await navigate();
+    // Budgets and the destination persist in localStorage (glb-inspector.*): reset them so every section starts from the defaults.
+    await evalJs(`localStorage.clear()`);
+    await navigate();
     await evalJs(`(() => {
       window.__blobs = new Map(); window.__revoked = []; window.__downloads = [];
       const create = URL.createObjectURL.bind(URL); URL.createObjectURL = (b) => { const u = create(b); window.__blobs.set(u, b); return u; };
@@ -97,7 +142,9 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 8 * 60 * 1000, body: asyn
   const openSample = async (name) => { await click(`[data-sample="${name}"]`); await loaded(); await sleep(400); };
   const advOpen = () => evalJs(`document.getElementById('opt-advanced').getAttribute('aria-expanded') === 'true'`);
   const waitResize = () => until(async () => (await evalJs(`window.__optimizeDebug.resize()`)) !== 'checking', 'resize self-test', 15000);
-  const ensureAdvanced = async () => { if (!(await advOpen())) { await click('#opt-advanced'); await sleep(300); } await waitResize(); };
+  // Texture re-encoding is on by default and changes sizes and formats; the exact checks below are about resizing alone, so opening Advanced switches it off.
+  const encodeBox = (on) => evalJs(`(() => { const c = document.getElementById('opt-encode'); if (!c || c.checked === ${on}) return false; c.checked = ${on}; c.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+  const ensureAdvanced = async () => { if (!(await advOpen())) { await click('#opt-advanced'); await sleep(300); } await waitResize(); await encodeBox(false); };
   const setSelect = (id, v) => evalJs(`(() => { const s = document.getElementById('${id}'); s.value = '${v}'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
   // Before a run the strip shows an estimate block; after a verified run it shows the measured table. Both as rows.
   const estRows = () => evalJs(`[...document.querySelectorAll('#opt-estimate [data-row]')].map((r) => { const dd = r.querySelector('dd'); return { id: r.dataset.row, original: '', optimized: dd.childNodes[0].textContent.trim(), change: r.querySelector('.strip__change')?.textContent.trim() ?? '', estimate: dd.dataset.estimate === 'true' }; })`);
@@ -106,6 +153,16 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 8 * 60 * 1000, body: asyn
   const stripRows = () => evalJs(`[...document.querySelectorAll('#opt-comparison tbody tr')].map((tr) => { const t = tr.querySelectorAll('td'); return { id: tr.dataset.row, original: t[0].textContent.trim(), optimized: t[2].childNodes[0].textContent.trim(), change: tr.querySelector('.strip__change')?.textContent.trim() ?? '', estimate: t[2].dataset.estimate === 'true' }; })`);
   const setMax = (t, v) => evalJs(`(() => { const i = document.getElementById('opt-max-${t}'); i.value = '${v}'; i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new Event('change', { bubbles: true })); })()`);
   const setBox = (id, on) => evalJs(`(() => { const c = document.getElementById('${id}'); c.checked = ${on}; c.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  const setField = (id, v) => evalJs(`(() => { const i = document.getElementById('${id}'); i.value = '${v}'; i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  // The file-size target and the largest texture side now come from the Budgets dialog (no checkbox, no max field, no Resize dropdown).
+  const setBudgets = async ({ mib, side }) => {
+    await click('#budgets-open');
+    await sleep(200);
+    if (mib !== undefined) await setField('threshold-input', mib);
+    if (side !== undefined) await setField('max-texture-input', side);
+    await click('#budgets-close');
+    await sleep(300);
+  };
   const bytesDownloaded = async () => {
     const d = await evalJs(`(async () => { const d = window.__downloads.at(-1); if (!d) return null; const b = new Uint8Array(await window.__blobs.get(d.href).arrayBuffer()); let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000)); return { name: d.name, href: d.href, b64: btoa(s) }; })()`);
     return d && { name: d.name, href: d.href, bytes: new Uint8Array(Buffer.from(d.b64, 'base64')) };
@@ -116,8 +173,8 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 8 * 60 * 1000, body: asyn
   await setView(1280, 800);
 
   // ---- 1. the strip is visible at start, without opening anything --------------------------------------------------------------
-  check('Strip: visible without opening anything, titled "Reduce file size" (Rescue Lab), with automatic cleanup, the resolution choice and the budget switch',
-    (await evalJs(`(() => { const s = document.getElementById('optimize-strip'); const r = s.getBoundingClientRect(); return !s.hidden && r.height > 40 && r.width > 300 && /Reduce file size/.test(document.getElementById('strip-title').textContent) && /Rescue Lab/.test(document.querySelector('.strip__eyebrow').textContent) && !document.getElementById('opt-cleanup') && !!document.getElementById('opt-resize') && !!document.getElementById('opt-budget'); })()`)) === true);
+  check('Strip: visible without opening anything, titled "Reduce file size" (Rescue Lab), with automatic cleanup, the target line from Budgets, Edit budgets and the read-only texture limit line, with the lowest-resolution choice not in the main column (no budget switch, no max field, no Resize dropdown)',
+    (await evalJs(`(() => { const s = document.getElementById('optimize-strip'); const r = s.getBoundingClientRect(); return !s.hidden && r.height > 40 && r.width > 300 && /Reduce file size/.test(document.getElementById('strip-title').textContent) && /Rescue Lab/.test(document.querySelector('.strip__eyebrow').textContent) && !document.getElementById('opt-cleanup') && !document.getElementById('opt-resize') && !document.getElementById('opt-budget') && !document.getElementById('opt-budget-max') && !document.getElementById('opt-budget-floor') && /^Textures: at most \\d+ px \\(Budgets\\)$/.test(document.getElementById('opt-texture-limit-line').textContent.trim()) && !!document.getElementById('opt-edit-budgets') && /^Target: .* from Budgets \\(/.test(document.getElementById('opt-target-line').textContent); })()`)) === true);
   check('Strip: Advanced is collapsed at start, with an aria-expanded button and a hidden body',
     (await evalJs(`(() => { const t = document.getElementById('opt-advanced'); return t.tagName === 'BUTTON' && t.getAttribute('aria-expanded') === 'false' && document.getElementById('opt-advanced-body').hidden; })()`)) === true);
   check('Strip: with no model, Preview, Download and the Original/Optimized toggle are disabled and the status says a model must be opened first',
@@ -132,7 +189,7 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 8 * 60 * 1000, body: asyn
   check('Before a run: the file is broken down into total, unique embedded images and "Other model data"; the estimate is labelled, "~" marks a change, and there is no table of guesses',
     bd.length === 3 && /Other model data/.test(await text('#opt-breakdown')) && /geometry, animation, JSON/.test(await text('#opt-breakdown')) && est.map((r) => r.id).join() === 'textureBytes,fileBytes' && est.every((r) => r.change === '(no change)' || (r.optimized.startsWith('~') && r.change.startsWith('~')))
       && (await text('#opt-estimate dt')) === 'Estimated texture data' && (await exists('#opt-estimate-note')) && !(await exists('#opt-comparison')) && !(await exists('#opt-result')), JSON.stringify({ bd, est }));
-  await setView(1024, 600); // the smallest supported desktop size
+  await setView(1024, 600); // the Narrow_Layout limit (tabs, one panel at a time)
   await sleep(600);
   const camBefore = await camera(), rectBefore = await rect();
   check('Layout 1024x600: the viewer keeps at least 240 px of height with the strip showing', rectBefore[3] >= 240, `${Math.round(rectBefore[3])} px`);
@@ -285,11 +342,12 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 8 * 60 * 1000, body: asyn
     const dr = d.getBoundingClientRect();
     const reach = dr.width > 0 && dr.top >= 0 && dr.bottom <= innerHeight && dr.left >= 0 && dr.right <= innerWidth;
     window.scrollTo(0, 0);
-    return { overlap, clipped, visibleInStrip, disabled: d.disabled, bg, contrast, stripH: sr.height, max, stripW: sr.width, viewerH: v.height, overflowX: de.scrollWidth - innerWidth, bodyOverflowX: document.body.scrollWidth - innerWidth, cols, reach, labels: [labelFits('opt-resize')] };
+    return { overlap, clipped, visibleInStrip, disabled: d.disabled, bg, contrast, stripH: sr.height, max, stripW: sr.width, viewerH: v.height, overflowX: de.scrollWidth - innerWidth, bodyOverflowX: document.body.scrollWidth - innerWidth, cols, reach, labels: [labelFits('opt-budget-floor')] };
   })()`);
-  for (const [w, h] of [[1440, 900], [1280, 800], [1024, 600], [390, 844]]) {
+  for (const [w, h] of [[1440, 900], [1280, 800], [1024, 600], [768, 1024], [390, 844]]) {
     await setView(w, h);
     await sleep(600);
+    await ensureAdvanced(); // the floor select lives in Advanced (collapsed by default)
     const p = await stripProbe();
     const tag = `Layout ${w}x${h}`;
     const detail = JSON.stringify(p);
@@ -317,7 +375,8 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 8 * 60 * 1000, body: asyn
   check('Download: the file is named <original>-optimized.glb', dl?.name === 'optimize-demo-optimized.glb', dl?.name);
   check('Download: the bytes are a different, smaller GLB than the original', !!dl && sha(dl.bytes) !== sha(demoBytes) && dl.bytes.length < demoBytes.length, `${demoBytes.length} -> ${dl?.bytes.length}`);
   check('Download: the object URL is still live right after the click (it is revoked later, not immediately)', (await evalJs(`window.__optimizeDebug.liveUrls()`)) === 1 && (await evalJs(`window.__revoked.includes(${JSON.stringify(dl?.href)})`)) === false);
-  await setSelect('opt-resize', '1024');
+  await ensureAdvanced(); // the floor select is only in the DOM while Advanced is open
+  await evalJs(`(() => { const s = document.getElementById('opt-budget-floor'); s.value = s.value === '1024' ? '2048' : '1024'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
   await sleep(300);
   check('Stale: changing a dropdown disables Download and says the options changed', (await evalJs(`document.getElementById('opt-download').disabled`)) === true && /options changed/i.test(await text('#opt-status')), await text('#opt-status'));
   const staleBytes = await evalJs(`(window.__optimizeDebug.forceDownload(), window.__downloads.length)`);
@@ -344,17 +403,65 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 8 * 60 * 1000, body: asyn
   await waitResize();
   await until(async () => (await estRows()).length === 2 && (await estRows()).every((x) => !/measuring/.test(x.optimized)), 'estimates for the large texture', 15000);
   await cleanup(false);
-  await setSelect('opt-resize', 'keep');
+  // Old "Keep texture resolution": the default largest side (2048 px) is above the 1024 px texture and the floor is "Do not resize".
+  await setSelect('opt-budget-floor', 'keep');
   await sleep(300);
   const same0 = await estRows();
   check('Estimates: cleanup off + "Keep texture resolution" shows "(no change)" everywhere, and Create is disabled', same0.length === 2 && same0.every((r) => r.change === '(no change)') && (await evalJs(`document.getElementById('opt-preview').disabled`)) === true, JSON.stringify(same0));
-  await setSelect('opt-resize', '512');
+  await setBudgets({ side: 512 }); // old "allow resizing to 512 px": the Budgets largest texture side
   await sleep(300);
   const r512 = await estRows();
   const pick = (rows, id) => rows.find((r) => r.id === id);
   check('Estimates: allowing resizing to 512 px changes the texture size estimate (down) and the file size estimate, and enables Preview',
     pick(r512, 'textureBytes').optimized !== pick(same0, 'textureBytes').optimized && dir(pick(r512, 'textureBytes')) === 'down' && pick(r512, 'fileBytes').optimized !== pick(same0, 'fileBytes').optimized && (await evalJs(`document.getElementById('opt-preview').disabled`)) === false, JSON.stringify(pick(r512, 'textureBytes')));
   await shot('opt-estimate-512');
+  // Destination: the target line follows the Budgets dialog, and Edit budgets opens it.
+  await click('#opt-edit-budgets');
+  await sleep(300);
+  check('Edit budgets: the button opens the Budgets dialog', (await evalJs("document.getElementById('budgets-dialog').open")) === true);
+  await setSelect('destination-select', 'shopify');
+  await sleep(400);
+  check('Target line: picking Shopify shows "Target: 4.00 MiB from Budgets (Shopify)"', /Target: 4\.00 MiB from Budgets \(Shopify\)/.test(await text('#opt-target-line')), await text('#opt-target-line'));
+  await click('#budgets-close');
+  await sleep(300);
+
+  // ---- 7c. texture resolution: the read-only limit line, the floor in Advanced, the clamp and a run that honours both ------------
+  await setBudgets({ side: 2048 });
+  if (await advOpen()) { await click('#opt-advanced'); await sleep(300); }
+  check('Texture limit: the main column shows "Textures: at most 2048 px (Budgets)" as read-only text, outside Advanced, and has no floor select',
+    (await text('#opt-texture-limit-line')) === 'Textures: at most 2048 px (Budgets)' && (await evalJs(`(() => { const l = document.getElementById('opt-texture-limit-line'); return !document.getElementById('opt-advanced-body').contains(l) && !l.matches('input, select, button') && !l.querySelector('input, select, button'); })()`)) === true && !(await exists('#opt-budget-floor')));
+  await ensureAdvanced();
+  await setBudgets({ side: 1024 });
+  const floorOpts = await evalJs(`[...document.getElementById('opt-budget-floor').options].map((o) => o.value)`);
+  check('Texture limit: with Budgets at 1024 px, Advanced offers only floors of at most 1024 px plus "keep", and the limit line follows', floorOpts.length > 1 && floorOpts.includes('keep') && floorOpts.every((v) => v === 'keep' || Number(v) <= 1024) && floorOpts.includes('1024') && (await text('#opt-texture-limit-line')) === 'Textures: at most 1024 px (Budgets)', JSON.stringify(floorOpts));
+  await setSelect('opt-budget-floor', '1024');
+  await sleep(200);
+  await setBudgets({ side: 512 });
+  await ensureAdvanced();
+  const clamped = await evalJs(`({ value: document.getElementById('opt-budget-floor').value, opts: [...document.getElementById('opt-budget-floor').options].map((o) => o.value), note: document.getElementById('opt-floor-note')?.textContent ?? '' })`);
+  check('Texture limit: lowering Budgets to 512 px after choosing a 1024 px floor shows 512 and the note that the floor was lowered, and no option exceeds 512 px',
+    clamped.value === '512' && /lowered to 512 px because Budgets allows at most 512 px/.test(clamped.note) && clamped.opts.every((v) => v === 'keep' || Number(v) <= 512), JSON.stringify(clamped));
+  await evalJs(`document.getElementById('opt-floor-note').scrollIntoView({ block: 'center' })`); // the strip scrolls: bring the floor control into the picture
+  await sleep(200);
+  await shot('opt-floor-advanced');
+  const resizeJobsNow = () => evalJs(`window.__optimizeDebug.resizeJobs()`);
+  const jobsBeforeRun = await resizeJobsNow();
+  await evalJs(`(() => { window.__floorDisabledWhileRunning = false; const sample = () => { const s = document.getElementById('opt-budget-floor'); if (window.__optimizeDebug.state() === 'running' && s && s.disabled) window.__floorDisabledWhileRunning = true; }; new MutationObserver(sample).observe(document.getElementById('strip-body'), { childList: true, subtree: true, attributes: true }); window.__floorSampler = setInterval(sample, 10); })()`);
+  await click('#opt-preview');
+  await waitOpt('done');
+  await sleep(300);
+  await evalJs(`clearInterval(window.__floorSampler)`);
+  check('Texture limit: the floor select is disabled while a run is in progress', (await evalJs(`window.__floorDisabledWhileRunning`)) === true);
+  await click('#opt-download');
+  await sleep(300);
+  const clampOut = await bytesDownloaded();
+  const clampDims = [];
+  for (const im of glbImages(clampOut.bytes)) { const m = await sharp(Buffer.from(im.bytes)).metadata(); clampDims.push(Math.max(m.width, m.height)); }
+  const jobsAfterRun = await resizeJobsNow();
+  check('Texture limit: a run with Budgets 512 px and a stored floor of 1024 px lowers the texture to exactly the floor (512 px): no texture above 512 px remains and none is smaller than the floor',
+    jobsAfterRun > jobsBeforeRun && clampDims.length > 0 && clampDims.every((d) => d <= 512 && d >= 512), `resize jobs ${jobsBeforeRun} -> ${jobsAfterRun}, longest sides ${JSON.stringify(clampDims)}`);
+  await click('#opt-discard');
+  await sleep(300);
 
   // ---- 8. closed-form texture checks ----------------------------------------------------------------------------------------
   await loadPage();
@@ -373,13 +480,24 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 8 * 60 * 1000, body: asyn
   await waitOpt('done');
   const resultText = {};
   for (const t of [0, 1, 2, 3, 4, 5]) resultText[t] = await text(`[data-texture="${t}"] .opt-result`);
-  check('Textures: the shared image got the smallest requested size and every affected texture reports it', /256 \u00d7 128 to 64 \u00d7 32/.test(resultText[0]) && /256 \u00d7 128 to 64 \u00d7 32/.test(resultText[5]), JSON.stringify(resultText));
+  // Since tasks 22 to 28 the Textures table lists the textures of the file that is SHOWN (optimizeWiring prepare(shownNow())), and after a
+  // run that is the verified copy. The writer merges textures 0 and 5 (same image and sampler) into one entry, so the copy has 5 textures
+  // and no row 5: texture 0 is the one row that stands for both. The download below proves the merge (5 textures, material 5 uses texture 0).
+  check('Textures: the shared image got the smallest requested size and the one merged texture entry of the copy (textures 0 and 5) reports it',
+    /256 \u00d7 128 to 64 \u00d7 32/.test(resultText[0]) && (await text('[data-texture="5"]')) === '' && (await evalJs(`document.querySelectorAll('#opt-textures tbody tr').length`)) === 5, JSON.stringify(resultText));
   check('Textures: the data map with transparency was kept unchanged, with the reason', /Kept original: .*transparency/.test(resultText[2]), resultText[2]);
   check('Textures: the unselected texture shows no result', resultText[4] === '');
   await click('#opt-download');
   await sleep(300);
   const out = await bytesDownloaded();
   const imgs = glbImages(out.bytes), srcs = probeEntries.filter((e) => e.bytes);
+  {
+    const jl = new DataView(out.bytes.buffer, out.bytes.byteOffset, out.bytes.byteLength).getUint32(12, true);
+    const oj = JSON.parse(Buffer.from(out.bytes.subarray(20, 20 + jl)).toString('utf8'));
+    const slotOf = (name) => { const m = oj.materials.find((x) => x.name === name); return m?.pbrMetallicRoughness?.baseColorTexture?.index; };
+    check('Textures: in the download textures 0 and 5 became one entry (5 textures, Mat0 and Mat5 use the same texture) and there are 5 images',
+      oj.textures.length === 5 && slotOf('Mat0') !== undefined && slotOf('Mat0') === slotOf('Mat5') && oj.images.length === 5, `${oj.textures.length} textures, ${oj.images.length} images, Mat0 ${slotOf('Mat0')} Mat5 ${slotOf('Mat5')}`);
+  }
   const alphaImg = decodePng(imgs[0].bytes);
   let alphaMax = 0, rgbMax = 0, fine = alphaImg.width === 64 && alphaImg.height === 32;
   if (fine) for (let y = 0; y < 32; y++) for (let x = 0; x < 64; x++) {
@@ -421,8 +539,10 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 8 * 60 * 1000, body: asyn
   await click('#opt-preview');
   await waitOpt('unchanged', 20000);
   await sleep(300);
-  check('No-op run: the status says "No changes made" and lists the reason (transparency), with no copy and Download disabled',
-    /^No changes made/.test(await text('#opt-status')) && /transparency/.test(await text('#opt-reasons')) && (await evalJs(`document.getElementById('opt-download').disabled`)) === true && (await evalJs(`document.getElementById('variant-label').hidden`)) === true, `${await text('#opt-status')} | ${await text('#opt-reasons')}`);
+  // The file is under the default 10 MiB target, so since 0.6 the status may read "Original already meets the target"; the
+  // skipped texture must still say why it was kept.
+  check('No-op run: the original is kept ("No changes made" or "Original already meets the target") and the reason (transparency) is listed, with no copy and Download disabled',
+    /^(No changes made|Original already meets the target)/.test(await text('#opt-status')) && /transparency/.test(await text('#opt-reasons')) && (await evalJs(`document.getElementById('opt-download').disabled`)) === true && (await evalJs(`document.getElementById('variant-label').hidden`)) === true, `${await text('#opt-status')} | ${await text('#opt-reasons')}`);
   check('No-op run: the Advanced table shows the same reason on the texture row', /Kept original: .*transparency/.test(await text('[data-texture="2"] .opt-result')), await text('[data-texture="2"] .opt-result'));
 
   // ---- 9. unsupported content is refused, with no damaged export ------------------------------------------------------------
@@ -453,6 +573,545 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 8 * 60 * 1000, body: asyn
   const controls = await evalJs(`[...document.querySelectorAll('#optimize-strip button, #optimize-strip input, #optimize-strip select, #optimize-strip option, #optimize-strip label')].map((e) => (e.id + ' ' + e.textContent + ' ' + (e.getAttribute('aria-label') || '')).trim()).join(' | ')`);
   check('Scope: nothing in the strip, including Advanced, offers geometry simplification, UV repair or topology repair', !/simplif|decimat|repair|topolog|weld/i.test(controls + ' ' + (await text('#optimize-strip'))), controls.slice(0, 160));
   await shot('opt-strip-final');
+
+  // ---- 12. the pivot in the Edit tab: Set pivot (Keep original, Floor, Wall, Ceiling, Custom) and Move object ------------------------
+  await setView(1440, 900);
+  const editPhase = () => evalJs(`window.__optimizeDebug.editPhase()`);
+  const boxNow = () => evalJs(`window.__viewerDebug.modelBox()`);
+  const markerOn = () => evalJs(`window.__viewerDebug.originMarker()`);
+  const near = (a, b, tol) => !!a && !!b && a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= tol);
+  const openEditor = async () => {
+    await click('#opt-edit-detail');
+    await until(async () => (await editPhase()) === 'active', 'edit mode active', 30000);
+    await evalJs(`document.getElementById('pivot-details').open = true`);
+    await sleep(400);
+  };
+  const leaveEditor = async () => { await click('#edit-discard'); await until(async () => (await editPhase()) === 'off', 'edit mode closed', 15000); await sleep(400); };
+  const changeVec = async () => {
+    const t = await text('#pivot-change');
+    const m = /moves by \(([^)]*)\) m/.exec(t);
+    return m ? m[1].split(',').map(Number) : /does not move/.test(t) ? [0, 0, 0] : null;
+  };
+  const setVec = async (prefix, v) => { for (let i = 0; i < 3; i++) await setField(`${prefix}-${'xyz'[i]}`, v[i]); await sleep(300); };
+  // A cube under a rotated, offset parent (world bounds x 8.5..11.5, y -1..1, z -1.5..-0.5): every anchor needs a real, different move.
+  const sideBytes = buildTransformedGlb();
+  const sideBounds = glbWorldBounds(sideBytes);
+  writeFileSync(join(work, 'transformed.glb'), sideBytes);
+  const fmtV = (v) => (v ? `(${v.map((n) => Math.round(n * 1000) / 1000).join(', ')})` : 'none');
+  const pivotCase = async (kind, custom, move) => {
+    const label = `Pivot ${kind}${kind === 'keep' ? ' (Move alone)' : ''}`;
+    await chooseFile(join(work, 'transformed.glb'));
+    await loaded();
+    await sleep(500);
+    await waitResize();
+    if (kind === 'floor') {
+      await ensureAdvanced();
+      check('Pivot: the old #opt-place-floor checkbox no longer exists in Advanced', !(await exists('#opt-place-floor')));
+    }
+    const want = anchorPoint(kind, sideBounds, custom).map((a) => -a); // the change with a zero Move
+    // (a) choose only: the shown change and the origin marker are there before Apply; Discard restores everything
+    await openEditor();
+    if (kind === 'floor') check('Pivot: Keep original is the default choice and nothing is pending (marker hidden)', (await evalJs(`document.getElementById('pivot-anchor-keep').checked`)) === true && (await markerOn()) === false && /^Pivot: Keep original$/.test(await text('#pivot-summary')), await text('#pivot-summary'));
+    const base = await boxNow();
+    await click(`#pivot-anchor-${kind}`);
+    if (kind === 'custom') await setVec('pivot-custom', custom);
+    if (kind === 'keep') await setVec('pivot-move', move);
+    await sleep(300);
+    const wantPre = kind === 'keep' ? move : want;
+    const got = await changeVec();
+    check(`${label}: #pivot-change shows the move before Apply`, near(got, wantPre, 0.002), `${fmtV(got)} vs ${fmtV(wantPre)} | ${await text('#pivot-change')}`);
+    const moved = await boxNow();
+    check(`${label}: the preview is moved by the shown change and the origin marker is visible`, !!moved && !!base && moved.every((v, i) => Math.abs(v - base[i] - wantPre[i % 3]) <= 0.002) && (await markerOn()) === true, `${fmtV(moved)} vs ${fmtV(base)}`);
+    await leaveEditor();
+    const back = await boxNow();
+    check(`${label}: Discard restores the transforms (same bounds as before) and hides the origin marker`, near(back, base, 0.0005) && (await markerOn()) === false && (await modelCount()) === 1, `${fmtV(back)} vs ${fmtV(base)}`);
+    // (b) the same choice plus a Move offset, Apply, Create, download, measure the copy
+    await openEditor();
+    await click(`#pivot-anchor-${kind}`);
+    if (kind === 'custom') await setVec('pivot-custom', custom);
+    await setVec('pivot-move', move);
+    const wantFull = kind === 'keep' ? move : want.map((v, i) => v + move[i]);
+    const gotFull = await changeVec();
+    check(`${label}: with Move ${fmtV(move)} #pivot-change shows the combined change`, near(gotFull, wantFull, 0.002), `${fmtV(gotFull)} vs ${fmtV(wantFull)}`);
+    await click('#edit-apply');
+    await sleep(800);
+    if ((await optState()) === 'idle') await click('#opt-preview'); // Apply may only stage the options: Create makes the copy
+    await until(async () => ['done', 'unchanged', 'refused', 'failed', 'cancelled', 'error'].includes(await optState()), 'run finished', 120000);
+    check(`${label}: Apply then Create makes a verified copy`, /Copy ready/.test(await text('#opt-status')) && (await editPhase()) === 'off', `${await optState()} | ${await text('#opt-status')} | ${await text('#opt-reasons')}`);
+    if ((await optState()) !== 'done') return;
+    await click('#opt-download');
+    await sleep(400);
+    const dl = await bytesDownloaded();
+    const copyBounds = glbWorldBounds(dl.bytes);
+    const point = anchorPoint(kind, copyBounds, custom);
+    const ok = kind === 'keep'
+      ? near(copyBounds.min, sideBounds.min.map((v, i) => v + move[i]), 0.01) && near(copyBounds.max, sideBounds.max.map((v, i) => v + move[i]), 0.01)
+      : near(point, move, 0.01);
+    check(`${label}: the downloaded copy's measured bounds put the anchor point at the origin plus the Move ${fmtV(move)} (within 1 cm)`, ok, `${kind === 'keep' ? `min ${fmtV(copyBounds.min)}, max ${fmtV(copyBounds.max)}` : `anchor ${fmtV(point)}`}`);
+  };
+  await pivotCase('floor', null, [0.3, 0.1, -0.2]);
+  await pivotCase('wall', null, [0.2, 0, 0.4]);
+  await pivotCase('ceiling', null, [-0.1, 0.5, 0.1]);
+  await pivotCase('custom', [0.1, 0.05, 0.2], [0.25, -0.05, 0.15]);
+  await pivotCase('keep', null, [0.5, 0.2, -0.3]);
+
+  // the same panel on a model near the origin, so the shot shows the marker and the moved model together
+  await openSample('side-table.glb');
+  await waitResize();
+  await openEditor();
+  await click('#pivot-anchor-ceiling');
+  await setVec('pivot-move', [0.4, 0, 0]);
+  await sleep(600);
+  check('Pivot: on side-table.glb the Ceiling anchor shows the origin marker and the change', (await markerOn()) === true && /moves by/.test(await text('#pivot-change')), await text('#pivot-change'));
+  await shot('opt-pivot-origin-marker');
+  await leaveEditor();
+
+  // ---- D1 (task 20.3): a pivot-only Apply on the side table offers a verified copy even though it is not smaller ---------------------
+  await openSample('side-table.glb');
+  await waitResize();
+  await openEditor();
+  await click('#pivot-anchor-ceiling');
+  await sleep(400);
+  await click('#edit-apply');
+  await sleep(800);
+  if ((await optState()) === 'idle') await click('#opt-preview');
+  await until(async () => ['done', 'unchanged', 'refused', 'failed', 'cancelled', 'error'].includes(await optState()), 'pivot-only run finished', 120000);
+  const pivotStatus = await text('#opt-status');
+  check('D1: side table + Ceiling only ends in a verified copy (not "original kept") and the strip says why it need not be smaller', (await optState()) === 'done' && /^(Copy ready|The copy is not smaller \(.*\) because it only changes position; it was verified and can be downloaded\.)/.test(pivotStatus), `${await optState()} | ${pivotStatus} | ${await text('#opt-reasons')}`);
+  check('D1: Download is enabled for the pivot-only copy', (await evalJs(`!document.getElementById('opt-download').disabled`)) === true, await evalJs(`document.getElementById('opt-download').title`));
+  if ((await optState()) === 'done') {
+    // D2 (Requirement 9.8): the selection survives Original <-> Verified copy when the node exists in both
+    await click('#object-tree [data-node="1"]');
+    await sleep(500);
+    const label0 = await text('#selection-label');
+    await click('#opt-variant-original');
+    await sleep(700);
+    const labelOriginal = await text('#selection-label');
+    await click('#opt-variant-optimized');
+    await sleep(700);
+    const labelCopy = await text('#selection-label');
+    check('D2: the selected object stays selected when switching Verified copy -> Original -> Verified copy', /TableTop/.test(label0) && /TableTop/.test(labelOriginal) && /TableTop/.test(labelCopy), `${label0} | ${labelOriginal} | ${labelCopy}`);
+    await click('#opt-download');
+    await sleep(400);
+    const dl = await bytesDownloaded();
+    const b = glbWorldBounds(dl.bytes);
+    const top = anchorPoint('ceiling', b);
+    check('D1: the downloaded pivot-only copy has the top centre at the origin (within 1 cm)', near(top, [0, 0, 0], 0.01), fmtV(top));
+    writeFileSync(join(work, 'pivot-copy.glb'), dl.bytes);
+    await chooseFile(join(work, 'pivot-copy.glb'));
+    await loaded();
+    await sleep(600);
+    const box = await boxNow();
+    const reopened = box ? [(box[0] + box[3]) / 2, box[4], (box[2] + box[5]) / 2] : null;
+    check('D1: the reopened pivot-only copy shows the top centre at the origin in the viewer (within 1 cm)', near(reopened, [0, 0, 0], 0.01), fmtV(reopened));
+  }
+
+  // ---- D4 (task 20.3): at 390 px the Findings tab shows the preview's triangle count, not the original's ------------------------------
+  await setView(390, 844);
+  await openSample('side-table-dense.glb');
+  await waitResize();
+  const fileTriangles = () => evalJs(`(() => { for (const d of document.querySelectorAll('[data-scope="file"] dl > div')) if (d.querySelector('dt').textContent === 'Triangles') return Number(d.querySelector('dd').textContent.replace(/[^0-9]/g, '')); return null; })()`);
+  const originalTriangles = await fileTriangles();
+  await evalJs(`document.getElementById('opt-edit-detail').click()`);
+  await until(async () => (await editPhase()) === 'active', 'edit mode active (390 px)', 60000);
+  await evalJs(`document.querySelector('#view-modes [data-mode="wireframe"]').click()`);
+  await sleep(800);
+  for (const p of [90, 70, 50]) { await evalJs(`(() => { const s = document.getElementById('edit-ratio'); s.value = '${p}'; s.dispatchEvent(new Event('input', { bubbles: true })); })()`); await sleep(150); }
+  await evalJs(`document.getElementById('mtab-inspector').click()`);
+  await until(async () => { const n = await fileTriangles(); return n !== null && originalTriangles !== null && n < originalTriangles; }, 'Findings tab shows the preview triangle count', 20000).catch(() => {});
+  const afterEdit = Number(/\u2192 ([\d,]+)/.exec(await evalJs(`document.getElementById('edit-readout')?.textContent ?? ''`))?.[1]?.replace(/,/g, ''));
+  check('D4: at 390 px the Findings tab Whole file triangles follow the 50 % preview (not the original) and equal the editor readout', (await fileTriangles()) === afterEdit && afterEdit < originalTriangles, `${await fileTriangles()} vs readout ${afterEdit}, original ${originalTriangles}`);
+  await evalJs(`document.getElementById('mtab-viewer').click()`);
+  await leaveEditor();
+  // After the 538k-triangle preview at 390 px the software renderer (SwiftShader) has about a minute of queued GPU work: the next
+  // shader compile then blocks the main thread in getProgramInfoLog (profiled: 72.7 s) and the analysis of the next 2 KiB file times
+  // out (a reload is blocked the same way). Wait here, in one read-back of the canvas, until that queue has drained.
+  const drainStart = Date.now();
+  await evalJs(`(() => { const c = document.querySelector('#viewer-canvas canvas') ?? document.querySelector('canvas#viewer-canvas') ?? document.querySelector('#viewer canvas, canvas'); if (c) c.toDataURL('image/png').length; return true; })()`, 180000);
+  console.log(`GPU queue drained in ${Math.round((Date.now() - drainStart) / 1000)} s after D4`);
+  await setView(1440, 900);
+
+  // disabled states: an animated top-level part, and bounds that are only approximate
+  const blockedCase = async (label, bytes, name, reason) => {
+    writeFileSync(join(work, name), bytes);
+    await chooseFile(join(work, name));
+    await loaded();
+    await sleep(600);
+    let enabled = false;
+    for (let i = 0; i < 30 && !enabled; i++) { enabled = (await evalJs(`!document.getElementById('opt-edit-detail').disabled`)) === true; if (!enabled) await sleep(500); }
+    if (!enabled) { skip(`${label}: pivot controls are disabled with a reason`, `Edit detail is itself disabled for this file (${await evalJs(`document.getElementById('opt-edit-detail').title`)})`); return; }
+    await openEditor();
+    const state = await evalJs(`(() => { const ids = ['keep', 'floor', 'wall', 'ceiling', 'custom'].map((k) => 'pivot-anchor-' + k).concat(['x', 'y', 'z'].flatMap((a) => ['pivot-custom-' + a, 'pivot-move-' + a]), ['pivot-reset']); return { disabled: ids.filter((i) => !document.getElementById(i)?.disabled), block: document.getElementById('pivot-block').innerText, blockHidden: document.getElementById('pivot-block').hidden }; })()`);
+    check(`${label}: every pivot and Move control is disabled and #pivot-block gives the reason`, state.disabled.length === 0 && !state.blockHidden && reason.test(state.block), JSON.stringify(state));
+    check(`${label}: no change is shown and the origin marker stays hidden`, (await text('#pivot-change')) === '' && (await markerOn()) === false);
+    await leaveEditor();
+  };
+  await blockedCase('Animated top-level part', buildAnimatedRootGlb(), 'animated-root.glb', /Slider/);
+  await blockedCase('Approximate bounds', buildInstancedGlb(), 'instanced.glb', /could not be measured exactly/);
+
+  // ---- 13. UV flows (a) to (d) and Auto-match (task 29.2): apply, download the copy, reopen exactly the downloaded file ---------------
+  // The fixture's two parts have UVs that are affine in the local position, so the expected UVs of ANY copy (also a simplified one) are the
+  // documented transform p' = R * S * p + (c - R * c) + offset (centre c = 0.5, 0.5) of the original mapping evaluated at each vertex.
+  const uvFlowsBytes = buildUvFlowsGlb();
+  const uvFlowsPath = join(work, 'uv-flows.glb');
+  writeFileSync(uvFlowsPath, uvFlowsBytes);
+  const uvFlowsBounds = glbWorldBounds(uvFlowsBytes);
+  const baseUv = (name, [x, y, z]) => (name === 'TiledQuad' ? [5 * x + 3, 5 * y] : [(x + 0.5) * 2, (z + 0.5) * 2]);
+  const IDENT = { scaleU: 1, scaleV: 1, rotationDeg: 0, offsetU: 0, offsetV: 0 };
+  const applyUv = ([u, v], t) => {
+    const r = (t.rotationDeg * Math.PI) / 180, cos = Math.cos(r), sin = Math.sin(r);
+    const a = cos * t.scaleU, b = sin * t.scaleU, c = -sin * t.scaleV, d = cos * t.scaleV;
+    return [a * u + c * v + (0.5 - (cos * 0.5 - sin * 0.5) + t.offsetU), b * u + d * v + (0.5 - (sin * 0.5 + cos * 0.5) + t.offsetV)];
+  };
+  const glbDoc = (bytes) => { const b = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength); const jl = b.readUInt32LE(12); return { json: JSON.parse(b.subarray(20, 20 + jl).toString('utf8')), b, bin: 20 + jl + 8 }; };
+  const readAcc = ({ json, b, bin }, index) => {
+    const acc = json.accessors[index], view = json.bufferViews[acc.bufferView];
+    const n = { SCALAR: 1, VEC2: 2, VEC3: 3 }[acc.type];
+    if (acc.componentType !== 5126 && !(acc.type === 'SCALAR')) throw new Error(`accessor ${index} is not a float accessor (${acc.componentType})`);
+    const size = acc.componentType === 5126 || acc.componentType === 5125 ? 4 : acc.componentType === 5123 ? 2 : 1;
+    const stride = view.byteStride || n * size, out = new Float64Array(acc.count * n);
+    for (let i = 0; i < acc.count; i++) for (let k = 0; k < n; k++) {
+      const at = bin + (view.byteOffset || 0) + (acc.byteOffset || 0) + i * stride + k * size;
+      out[i * n + k] = acc.componentType === 5126 ? b.readFloatLE(at) : acc.componentType === 5125 ? b.readUInt32LE(at) : acc.componentType === 5123 ? b.readUInt16LE(at) : b.readUInt8(at);
+    }
+    return out;
+  };
+  /** Positions, UVs and triangle count of the first primitive of the named node. */
+  const nodePart = (bytes, name) => {
+    const d = glbDoc(bytes), node = d.json.nodes.find((n) => n.name === name), prim = d.json.meshes[node.mesh].primitives[0];
+    return { pos: readAcc(d, prim.attributes.POSITION), uv: readAcc(d, prim.attributes.TEXCOORD_0), triangles: prim.indices === undefined ? 0 : d.json.accessors[prim.indices].count / 3 };
+  };
+  const totalTriangles = (bytes) => ['TiledQuad', 'DenseTop'].reduce((s, n) => s + nodePart(bytes, n).triangles, 0);
+  /** Largest difference between the copy's UVs and the expected transform of the original mapping, per part: { TiledQuad, DenseTop }. */
+  const uvError = (bytes, edits) => Object.fromEntries(['TiledQuad', 'DenseTop'].map((name) => {
+    const { pos, uv } = nodePart(bytes, name);
+    let worst = 0;
+    for (let i = 0; i < pos.length / 3; i++) {
+      const want = applyUv(baseUv(name, [pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]]), edits[name] ?? IDENT);
+      worst = Math.max(worst, Math.abs(uv[i * 2] - want[0]), Math.abs(uv[i * 2 + 1] - want[1]));
+    }
+    return [name, worst];
+  }));
+  const fmtErr = (e) => `TiledQuad ${e.TiledQuad.toExponential(1)}, DenseTop ${e.DenseTop.toExponential(1)}`;
+  const uvStat = async (k) => Number(await text(`[data-stat="${k}"] .chip-stat__value`));
+  const wholeFileTriangles = () => evalJs(`(() => { for (const d of document.querySelectorAll('[data-scope="file"] dl > div')) if (d.querySelector('dt').textContent === 'Triangles') return Number(d.querySelector('dd').textContent.replace(/[^0-9]/g, '')); return null; })()`);
+  const pickPart = async (name) => {
+    const i = await evalJs(`[...document.querySelectorAll('#object-tree [role=treeitem]')].findIndex((e) => (e.querySelector('.tree-label')?.textContent ?? '').includes(${JSON.stringify(name)}))`);
+    if (i < 0) return false;
+    await evalJs(`document.querySelectorAll('#object-tree [role=treeitem]')[${i}].click()`);
+    await sleep(400);
+    return true;
+  };
+  const uvSet = (id, v) => evalJs(`(() => { const i = document.getElementById(${JSON.stringify(id)}); i.value = ${JSON.stringify(String(v))}; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  const uvNumber = async (id) => Number(await evalJs(`document.getElementById(${JSON.stringify(id)}).value`));
+  const uvEditorOpen = async (part) => {
+    check(`UV flows: ${part} can be selected`, await pickPart(part));
+    await evalJs(`document.querySelector('#view-modes [data-mode="uv"]').click()`); // Edit detail opens the UV panel in the UV view
+    await sleep(400);
+    await click('#opt-edit-detail');
+    await until(async () => (await editPhase()) === 'active' && (await exists('#editor-uv')), `UV panel open for ${part}`, 30000);
+    await evalJs(`document.getElementById('uv-advanced').open = true`); // the manual controls live under Advanced (closed by default)
+    await sleep(500);
+  };
+  /** Types a transform into the open UV panel (rotation, offsets, scale with Lock proportions on) and returns the transform the panel holds. */
+  const uvTypeEdit = async (t) => {
+    await uvSet('uv-scale-u', t.scaleU);
+    if (t.rotationDeg) await uvSet('uv-rotation', t.rotationDeg);
+    if (t.offsetU) await uvSet('uv-offset-u', t.offsetU);
+    if (t.offsetV) await uvSet('uv-offset-v', t.offsetV);
+    await sleep(500);
+    return { scaleU: await uvNumber('uv-scale-u'), scaleV: await uvNumber('uv-scale-v'), rotationDeg: await uvNumber('uv-rotation'), offsetU: await uvNumber('uv-offset-u'), offsetV: await uvNumber('uv-offset-v') };
+  };
+  const setTriangleLimit = async (n) => {
+    await click('#budgets-open');
+    await sleep(200);
+    await setField('max-triangles-input', n);
+    await click('#budgets-close');
+    await sleep(300);
+  };
+  const stripLabel = () => text('#opt-preview');
+  const apply = async () => { await click('#edit-apply'); await sleep(500); await waitOpt('done', 180000); await sleep(500); };
+  const readCopy = async (tag) => {
+    check(`${tag}: a verified copy is shown (Copy ready, "Original preserved", the viewer says it is a copy) and the button now reads "Optimize"`, /Copy ready/.test(await text('#opt-status')) && (await exists('#opt-preserved')) && /copy/i.test(await text('#variant-label')) && (await stripLabel()).trim() === 'Optimize' && (await editPhase()) === 'off', `${await text('#opt-status')} | ${await text('#variant-label')} | ${await stripLabel()}`);
+    await click('#opt-download');
+    await sleep(500);
+    const dl = await bytesDownloaded();
+    return dl;
+  };
+  /** Download the shown copy, check the expected mapping, triangles and position on the bytes, then reopen exactly those bytes in the app. */
+  const reopenCheck = async (tag, dl, { edits, trianglesAtMost, trianglesBelow, trianglesExactly }) => {
+    const file = `uv-flow-${tag.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}.glb`;
+    const path = join(work, file);
+    writeFileSync(path, dl.bytes);
+    check(`${tag}: the file on disk is byte-identical to the download (a GLB)`, Buffer.from(dl.bytes.subarray(0, 4)).toString('latin1') === 'glTF' && sha(readFileSync(path)) === sha(dl.bytes));
+    const err = uvError(dl.bytes, edits);
+    check(`${tag}: in the download every vertex has the expected UVs (edited part = transform of the original mapping, other part unchanged; within 1e-3)`, err.TiledQuad < 1e-3 && err.DenseTop < 1e-3, fmtErr(err));
+    const tris = totalTriangles(dl.bytes);
+    check(`${tag}: the download has ${trianglesExactly !== undefined ? `${trianglesExactly} triangles` : `fewer than ${trianglesBelow ?? trianglesAtMost + 1} triangles`}`, trianglesExactly !== undefined ? tris === trianglesExactly : trianglesAtMost !== undefined ? tris <= trianglesAtMost : tris < trianglesBelow, `${tris}`);
+    const b = glbWorldBounds(dl.bytes);
+    check(`${tag}: the download keeps the position (world bounds within 1 cm of the original)`, near(b.min, uvFlowsBounds.min, 0.01) && near(b.max, uvFlowsBounds.max, 0.01), `${fmtV(b.min)}..${fmtV(b.max)} vs ${fmtV(uvFlowsBounds.min)}..${fmtV(uvFlowsBounds.max)}`);
+    check(`${tag}: the strip and the Findings Whole file triangle count equal the copy's triangle count`, (await wholeFileTriangles()) === tris, `${await wholeFileTriangles()} vs ${tris}`);
+    await chooseFile(path);
+    await loaded();
+    await sleep(600);
+    check(`${tag}: reopen: the downloaded file loads with 0 validator errors`, (await text('#file-name')).includes(file) && (await uvStat('errors')) === 0, `${await text('#file-name')} errors ${await uvStat('errors')}`);
+    const reTris = await wholeFileTriangles();
+    const box = await boxNow();
+    check(`${tag}: reopen: the app shows the same triangle count and the same position (viewer bounds within 1 cm)`, reTris === tris && !!box && near(box.slice(0, 3), uvFlowsBounds.min, 0.01) && near(box.slice(3, 6), uvFlowsBounds.max, 0.01), `${reTris} vs ${tris}; ${fmtV(box)}`);
+    return tris;
+  };
+  const freshOriginal = async () => {
+    await chooseFile(uvFlowsPath);
+    await loaded();
+    await sleep(600);
+    await waitResize();
+    check('UV flows: the Original is shown and the strip offers "Create optimized copy"', (await stripLabel()).trim() === 'Create optimized copy' && (await modelCount()) === 1, `${await stripLabel()}`);
+  };
+  await setView(1440, 900);
+  await freshOriginal();
+  const defaultTriangleLimit = await evalJs(`(async () => { document.getElementById('budgets-open').click(); await new Promise((r) => setTimeout(r, 200)); const v = document.getElementById('max-triangles-input').value; document.getElementById('budgets-close').click(); return v; })()`);
+  console.log(`UV flows: default triangle limit ${defaultTriangleLimit}; fixture has ${totalTriangles(uvFlowsBytes)} triangles`);
+  check('UV flows: the fixture has 802 triangles, below the default limit, so only the flows below ask for simplification', totalTriangles(uvFlowsBytes) === 802 && Number(defaultTriangleLimit) > 802, `${defaultTriangleLimit}`);
+
+  // (a) UV edit starting from the Original: Apply creates the working copy automatically
+  {
+    const t = { scaleU: 2, rotationDeg: 90, offsetU: 0.25, offsetV: 0.1 };
+    await uvEditorOpen('DenseTop');
+    check('UV flow (a): the panel starts at the identity mapping with the Original shown', (await uvNumber('uv-scale-u')) === 1 && (await uvNumber('uv-rotation')) === 0 && (await exists('#opt-preview')) && (await stripLabel()).trim() === 'Create optimized copy');
+    const typed = await uvTypeEdit(t);
+    await apply();
+    const dl = await readCopy('UV flow (a)');
+    await reopenCheck('UV flow (a) Original -> UV edit -> Apply', dl, { edits: { DenseTop: typed }, trianglesExactly: 802 });
+  }
+  // (b) create an optimized copy first, then a UV edit on one part, then Apply
+  {
+    await freshOriginal();
+    await click('#opt-preview');
+    await waitOpt('done', 180000);
+    await sleep(500);
+    check('UV flow (b): "Create optimized copy" made a verified copy and the button now reads "Optimize"', /Copy ready|not smaller/.test(await text('#opt-status')) && (await stripLabel()).trim() === 'Optimize', `${await text('#opt-status')} | ${await stripLabel()}`);
+    await uvEditorOpen('TiledQuad');
+    const typed = await uvTypeEdit({ scaleU: 0.5, rotationDeg: 0, offsetU: 0.1, offsetV: 0.2 });
+    await apply();
+    const dl = await readCopy('UV flow (b)');
+    await reopenCheck('UV flow (b) copy -> UV edit -> Apply', dl, { edits: { TiledQuad: typed }, trianglesExactly: 802 });
+  }
+  // (c) UV edit together with the automatic simplification set in Budgets, in one Apply
+  {
+    await freshOriginal();
+    await setTriangleLimit(400);
+    await uvEditorOpen('DenseTop');
+    const typed = await uvTypeEdit({ scaleU: 1.5, rotationDeg: 0, offsetU: 0, offsetV: 0.3 });
+    await apply();
+    const dl = await readCopy('UV flow (c)');
+    check('UV flow (c): "What was done" lists both the simplification and the UV change', /Simplified/.test(await text('#opt-explain')) && /UV mapping changed/.test(await text('#opt-explain')), (await text('#opt-explain')).slice(0, 300));
+    await reopenCheck('UV flow (c) UV edit + Budgets simplification, one Apply', dl, { edits: { DenseTop: typed }, trianglesAtMost: 400 });
+    await setTriangleLimit(Number(defaultTriangleLimit));
+  }
+  // (d) a UV edit applied in one run, then a simplification in a later "Optimize" run from the copy
+  {
+    await freshOriginal();
+    await uvEditorOpen('TiledQuad');
+    const typed = await uvTypeEdit({ scaleU: 2, rotationDeg: 0, offsetU: 0, offsetV: 0 });
+    await apply();
+    const first = await readCopy('UV flow (d) run 1');
+    check('UV flow (d) run 1: the first copy has the UV edit and all 802 triangles', uvError(first.bytes, { TiledQuad: typed }).TiledQuad < 1e-3 && totalTriangles(first.bytes) === 802, `${totalTriangles(first.bytes)}`);
+    await setTriangleLimit(400);
+    await click('#opt-preview'); // the button reads "Optimize" on the copy
+    await waitOpt('done', 180000);
+    await sleep(500);
+    const dl = await readCopy('UV flow (d) run 2');
+    await reopenCheck('UV flow (d) UV edit, then Optimize from the copy', dl, { edits: { TiledQuad: typed }, trianglesAtMost: 400 });
+    await setTriangleLimit(Number(defaultTriangleLimit));
+  }
+
+  // Auto-match: one click changes only the Working_Preview; the copy changes after Apply (group median rule: both parts end at 896 px/m)
+  {
+    await freshOriginal();
+    await click('#opt-preview');
+    await waitOpt('done', 180000);
+    await sleep(500);
+    const statusA = await text('#opt-status');
+    await click('#opt-download');
+    await sleep(500);
+    const copyA = await bytesDownloaded();
+    const downloadsA = await evalJs('window.__downloads.length');
+    const rowsA = await evalJs(`JSON.stringify([...document.querySelectorAll('#opt-comparison tbody tr')].map((tr) => tr.textContent.replace(/\\s+/g, ' ').trim()))`);
+    await uvEditorOpen('TiledQuad');
+    const area = await evalJs(`(() => { const r = document.getElementById('viewer-canvas').getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) }; })()`);
+    const before = await shot('opt-automatch-before');
+    await click('#uv-auto-match');
+    await until(async () => (await exists('#uv-match-changed')), 'Auto-match result shown', 20000);
+    await sleep(900);
+    const after = await shot('opt-automatch-after');
+    const changed = diffFraction(before, after, area);
+    const listed = await text('#uv-match-changed');
+    check('Auto-match: one click lists both parts as changed (reference = group median 896 px/m) and the Working_Preview changes', /TiledQuad/.test(listed) && /DenseTop/.test(listed) && /896 px\/m/.test(await text('#uv-match-reference')) && changed > 0.001, `${(changed * 100).toFixed(2)}% | ${listed.replace(/\s+/g, ' ')} | ${await text('#uv-match-reference')}`);
+    const quadScale = await uvNumber('uv-scale-u');
+    check('Auto-match: the selected part (TiledQuad, 1280 px/m) gets scale 0.7 in the panel', Math.abs(quadScale - 0.7) < 0.005, String(quadScale));
+    const rowsMid = await evalJs(`JSON.stringify([...document.querySelectorAll('#opt-comparison tbody tr')].map((tr) => tr.textContent.replace(/\\s+/g, ' ').trim()))`);
+    // While editing, the status line says the preview is not verified; the copy itself (its measured rows, the session state) stays as it was.
+    check('Auto-match: before Apply the copy is unchanged (same measured stats rows, no new download, the session still holds the same verified copy) and the status says the preview is not verified', JSON.parse(rowsA).length > 0 && rowsMid === rowsA && /Copy ready/.test(statusA) && /preview is not verified/.test(await text('#opt-status')) && (await evalJs('window.__downloads.length')) === downloadsA && (await optState()) === 'done', `${rowsMid === rowsA} | ${statusA} -> ${await text('#opt-status')}`);
+    await click('#edit-discard');
+    await until(async () => (await editPhase()) === 'off', 'edit closed after Auto-match discard', 20000);
+    await click('#opt-download');
+    await sleep(500);
+    const copyAfterDiscard = await bytesDownloaded();
+    check('Auto-match: after Discard the downloaded copy is byte-identical to the one before (the copy did not change)', sha(copyAfterDiscard.bytes) === sha(copyA.bytes), `${sha(copyA.bytes).slice(0, 12)} vs ${sha(copyAfterDiscard.bytes).slice(0, 12)}`);
+    await uvEditorOpen('TiledQuad');
+    await click('#uv-auto-match');
+    await until(async () => (await exists('#uv-match-changed')), 'Auto-match result shown (2nd)', 20000);
+    await sleep(500);
+    await apply();
+    const copyB = await readCopy('Auto-match');
+    check('Auto-match: after Apply the copy changed (download bytes differ from the first copy)', sha(copyB.bytes) !== sha(copyA.bytes));
+    const s = { quad: 896 / 1280, dense: 896 / 512 };
+    await reopenCheck('Auto-match Apply', copyB, { edits: { TiledQuad: { ...IDENT, scaleU: s.quad, scaleV: s.quad }, DenseTop: { ...IDENT, scaleU: s.dense, scaleV: s.dense } }, trianglesExactly: 802 });
+  }
+
+  // ---- 14. Version rules in the browser (task 29.3, requirement 17.13) -----------------------------------------------------------------
+  // Original -> "Create optimized copy" (A) -> UV edit + Apply (A') -> Budgets triangle limit 400, "Optimize" (A'') -> back to the Original
+  // -> "Create optimized copy" again (B). At every step the button label and the replace note are read. B must be what a fresh Original
+  // gives with the same Budgets (reference copy), without the UV edit of the first copy (editor edits are one-shot).
+  {
+    const REPLACE = 'Replaces the current optimized copy.';
+    const stepNow = async () => ({ label: (await stripLabel()).trim(), note: await evalJs(`document.getElementById('opt-replace-note')?.textContent ?? null`), shown: (await text('#variant-label')).trim() });
+    const fmtStep = (s) => JSON.stringify(s);
+    const downloadNow = async () => { await click('#opt-download'); await sleep(500); return bytesDownloaded(); };
+    const createCopy = async () => { await click('#opt-preview'); await waitOpt('done', 180000); await sleep(500); };
+    const sameUv = (a, b) => ['TiledQuad', 'DenseTop'].every((n) => { const x = nodePart(a, n).uv, y = nodePart(b, n).uv; return x.length === y.length && x.every((v, i) => Math.abs(v - y[i]) < 1e-6); });
+
+    // reference: a fresh Original with the Budgets triangle limit 400 and nothing else
+    await freshOriginal();
+    await setTriangleLimit(400);
+    await createCopy();
+    const ref = await downloadNow();
+    const refTriangles = totalTriangles(ref.bytes);
+    await setTriangleLimit(Number(defaultTriangleLimit));
+
+    await freshOriginal();
+    const s1 = await stepNow();
+    check('Version rules 1: on the Original with no copy the button reads "Create optimized copy" and there is no replace note', s1.label === 'Create optimized copy' && s1.note === null, fmtStep(s1));
+    await createCopy();
+    const copyA = await downloadNow();
+    const s2 = await stepNow();
+    check('Version rules 2: after "Create optimized copy" the copy is shown, the button reads "Optimize" and there is no replace note', s2.label === 'Optimize' && s2.note === null && /copy/i.test(s2.shown), fmtStep(s2));
+    check('Version rules 2: copy A keeps the Original UVs (no UV edit) and all 802 triangles', uvError(copyA.bytes, {}).TiledQuad < 1e-6 && uvError(copyA.bytes, {}).DenseTop < 1e-6 && totalTriangles(copyA.bytes) === 802, fmtErr(uvError(copyA.bytes, {})));
+
+    await uvEditorOpen('TiledQuad');
+    const edit = await uvTypeEdit({ scaleU: 2, rotationDeg: 30, offsetU: 0.1, offsetV: 0.2 });
+    await apply();
+    const copyA1 = await downloadNow();
+    const s3 = await stepNow();
+    const e3 = uvError(copyA1.bytes, { TiledQuad: edit });
+    check('Version rules 3: after the UV edit and Apply the button reads "Optimize", no replace note; the copy has the matrix applied once to the Original UVs', s3.label === 'Optimize' && s3.note === null && e3.TiledQuad < 1e-3 && e3.DenseTop < 1e-6 && totalTriangles(copyA1.bytes) === 802, `${fmtStep(s3)} ${fmtErr(e3)}`);
+
+    await setTriangleLimit(400);
+    await createCopy(); // the button reads "Optimize": runs from the copy A' with the new Budgets
+    const copyA2 = await downloadNow();
+    const s4 = await stepNow();
+    const e4 = uvError(copyA2.bytes, { TiledQuad: edit });
+    check('Version rules 4: "Optimize" with triangle limit 400 simplifies the copy (at most 400 triangles) and keeps the UV edit applied ONCE (not twice)', s4.label === 'Optimize' && s4.note === null && totalTriangles(copyA2.bytes) <= 400 && e4.TiledQuad < 1e-3 && e4.DenseTop < 1e-3, `${fmtStep(s4)} ${totalTriangles(copyA2.bytes)} triangles, ${fmtErr(e4)}`);
+
+    await click('#opt-variant-original');
+    await sleep(600);
+    const s5 = await stepNow();
+    check('Version rules 5: back on the Original the button reads "Create optimized copy" and the replace note says it replaces the current copy', s5.label === 'Create optimized copy' && s5.note === REPLACE && /original/i.test(s5.shown) && !/copy/i.test(s5.shown), fmtStep(s5));
+
+    await createCopy();
+    const copyB = await downloadNow();
+    const s6 = await stepNow();
+    const eB = uvError(copyB.bytes, {});
+    check('Version rules 6: the re-created copy B starts from the Original with the current Budgets: no UV edit carried (UVs identical to the Original), at most 400 triangles, button "Optimize", no replace note', s6.label === 'Optimize' && s6.note === null && eB.TiledQuad < 1e-6 && eB.DenseTop < 1e-6 && totalTriangles(copyB.bytes) <= 400, `${fmtStep(s6)} ${totalTriangles(copyB.bytes)} triangles, ${fmtErr(eB)}`);
+    check('Version rules 6: copy B equals the reference copy made directly from a fresh Original with the same Budgets (same triangle count and UVs)', totalTriangles(copyB.bytes) === refTriangles && sameUv(copyB.bytes, ref.bytes), `${totalTriangles(copyB.bytes)} vs ${refTriangles}`);
+    check('Version rules 6: copy B is byte-identical to the reference copy (the Original was not modified by anything in between)', sha(copyB.bytes) === sha(ref.bytes), `${sha(copyB.bytes).slice(0, 12)} vs ${sha(ref.bytes).slice(0, 12)}`);
+    check('Version rules: the Original file is unchanged (same SHA-256 on disk as the fixture bytes)', sha(readFileSync(uvFlowsPath)) === sha(uvFlowsBytes));
+  }
+
+  // ---- 15. Rotated UVs on a normal-mapped primitive: Working_Preview versus the reopened download (task 29.3, requirement 15.6) -----------
+  // Same camera (the model is framed identically in both), same light (the app's) and same canvas size; mean absolute difference per channel <= 2 of 255.
+  {
+    const meanDiff = (a, b, area) => {
+      const sum = [0, 0, 0];
+      for (let y = area.y; y < area.y + area.h; y++) for (let x = area.x; x < area.x + area.w; x++) { const i = (y * a.width + x) * 4; for (let k = 0; k < 3; k++) sum[k] += Math.abs(a.rgba[i + k] - b.rgba[i + k]); }
+      return sum.map((v) => v / (area.w * area.h));
+    };
+    const overlayRects = () => evalJs(`(() => { const c = document.getElementById('viewer-canvas'); const box = c.getBoundingClientRect(); const out = []; for (const e of document.querySelectorAll('body *')) { if (e === c || e.contains(c) || c.contains(e) || e.tagName === 'CANVAS') continue; const r = e.getBoundingClientRect(); if (r.width === 0 || r.height === 0 || r.width * r.height > box.width * box.height / 4 || getComputedStyle(e).visibility === 'hidden') continue; if (r.right > box.left && r.left < box.right && r.bottom > box.top && r.top < box.bottom) out.push({ x: Math.floor(r.left) - 2, y: Math.floor(r.top) - 2, w: Math.ceil(r.width) + 4, h: Math.ceil(r.height) + 4 }); } return out; })()`);
+    /** Mean |difference| per channel over the pixels the model covers in `a` (lighter than the dark viewer background), outside HTML overlays. */
+    const meanDiffOnModel = (a, b, area, rects) => {
+      const sum = [0, 0, 0];
+      let n = 0;
+      for (let y = area.y; y < area.y + area.h; y++) for (let x = area.x; x < area.x + area.w; x++) {
+        if (rects.some((r) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)) continue;
+        const i = (y * a.width + x) * 4;
+        if (a.rgba[i] < 110) continue; // the background is about (38, 40, 48); the oak is above 120 in red
+        n++;
+        for (let k = 0; k < 3; k++) sum[k] += Math.abs(a.rgba[i + k] - b.rgba[i + k]);
+      }
+      return n > 2000 ? sum.map((v) => v / n) : [255, 255, 255];
+    };
+    const canvasArea = () => evalJs(`(() => { const r = document.getElementById('viewer-canvas').getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) }; })()`);
+    const normalUvError = (bytes, t) => {
+      const { pos, uv } = nodePart(bytes, 'NormalQuad');
+      let worst = 0;
+      for (let i = 0; i < pos.length / 3; i++) {
+        const want = applyUv([(pos[i * 3] + 0.6) / 0.6, (pos[i * 3 + 1] + 0.6) / 0.6], t);
+        worst = Math.max(worst, Math.abs(uv[i * 2] - want[0]), Math.abs(uv[i * 2 + 1] - want[1]));
+      }
+      return worst;
+    };
+    const hasTangent = (bytes) => { const d = glbDoc(bytes); const node = d.json.nodes.find((n) => n.name === 'NormalQuad'); return d.json.meshes[node.mesh].primitives[0].attributes.TANGENT !== undefined; };
+    await setView(1440, 900);
+    for (const tangent of [true, false]) {
+      const tag = tangent ? 'Normal map with TANGENT' : 'Normal map without TANGENT';
+      const slug = tangent ? 'tangent' : 'derived';
+      const path = join(work, `normal-uv-${slug}.glb`);
+      const bytes = buildNormalMappedUvGlb({ tangent });
+      writeFileSync(path, bytes);
+      await chooseFile(path);
+      await loaded();
+      await sleep(600);
+      await waitResize();
+      await uvEditorOpen('NormalQuad');
+      await evalJs(`document.querySelector('#view-modes [data-mode="material"]').click()`); // shaded view, not the UV view the editor opens in
+      await sleep(900);
+      const area = await canvasArea();
+      const identity = await shot(`opt-normal-${slug}-identity`);
+      // The manual UV controls live in the UV checker view: type the rotation there, then look at the shaded Working_Preview.
+      await evalJs(`document.querySelector('#view-modes [data-mode="uv"]').click()`);
+      await until(() => exists('#uv-rotation'), 'UV controls shown in the UV checker view', 15000);
+      await evalJs(`document.getElementById('uv-advanced').open = true`);
+      await sleep(500);
+      const typed = await uvTypeEdit({ scaleU: 1, rotationDeg: 35, offsetU: 0, offsetV: 0 });
+      await evalJs(`document.querySelector('#view-modes [data-mode="material"]').click()`);
+      await sleep(1500);
+      const working = await shot(`opt-normal-${slug}-working-preview`);
+      // HTML labels drawn over the canvas (edit badge, "Selected: ..." chip, axis gizmo, buttons) are not part of the render.
+      const overlays = await overlayRects();
+      const visible = meanDiff(identity, working, area);
+      check(`${tag}: the rotation changes the Working_Preview (the comparison below is not between two identical pictures)`, Math.max(...visible) > 2, visible.map((v) => v.toFixed(2)).join('/'));
+      await apply();
+      await click('#opt-download');
+      await sleep(500);
+      const dl = await bytesDownloaded();
+      check(`${tag}: the download has the rotated UVs (35 degrees, within 1e-3) and ${tangent ? 'keeps' : 'has no'} TANGENT`, normalUvError(dl.bytes, typed) < 1e-3 && hasTangent(dl.bytes) === tangent && typed.rotationDeg === 35, `${normalUvError(dl.bytes, typed).toExponential(1)}, tangent ${hasTangent(dl.bytes)}`);
+      const copyPath = join(work, `normal-uv-${slug}-copy.glb`);
+      writeFileSync(copyPath, dl.bytes);
+      await chooseFile(copyPath);
+      await loaded();
+      await sleep(600);
+      check(`${tag}: reopen: the downloaded file loads with 0 validator errors`, (await uvStat('errors')) === 0, `${await uvStat('errors')}`);
+      // No selection on the reopened file: a selected part is tinted and boxed, which the Working_Preview does not show.
+      await evalJs(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Clear selection' && !b.disabled)?.click()`);
+      await evalJs(`document.querySelector('#view-modes [data-mode="material"]').click()`);
+      await sleep(1200);
+      const reopened = await shot(`opt-normal-${slug}-reopened`);
+      const area2 = await canvasArea();
+      const diff = meanDiffOnModel(working, reopened, area, overlays);
+      check(`${tag}: Working_Preview and the reopened download (same camera, light and canvas ${area.w} x ${area.h}) differ by at most 2/255 per channel (mean)`, area2.w === area.w && area2.h === area.h && diff.every((v) => v <= 2), `mean |diff| R/G/B ${diff.map((v) => v.toFixed(3)).join('/')}`);
+    }
+  }
+  await setView(1280, 800);
   const foreign = requests.filter((u) => !u.startsWith(BASE) && !u.startsWith('data:') && !u.startsWith('blob:') && !u.startsWith('about:') && !u.startsWith('ws://127.0.0.1') && !u.endsWith('/control'));
   check('Network: every request in the whole run stayed on the app origin and the canary received nothing', foreign.length === 0 && canaryHits.length === 0, foreign.concat(canaryHits).join(', '));
   check('No unexpected console errors, exceptions or CSP violations during the whole run', unexpected.length === 0, unexpected.join(' | '));

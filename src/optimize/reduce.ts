@@ -2,10 +2,9 @@
 // the preservation proof shown after verification, and a plain explanation of the measured result. No DOM, no workers.
 import { isEmbeddedDataUri } from '../externalRefs';
 import { parseGlbContainer } from '../glb';
-import type { BudgetCandidate, BudgetOutcome, ImageOutcome } from './session';
+import type { BudgetOutcome, ImageOutcome } from './session';
 import type { SemanticReport, SemanticStatus } from './semantics';
-import { perTextureMax, type ResizePreset } from './stripOptions';
-import type { TextureRow } from './textureUsage';
+import type { ResizePreset } from './stripOptions';
 
 type Json = Record<string, unknown>;
 const isRecord = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -18,34 +17,6 @@ export const RESIZE_STEPS = [4096, 2048, 1024, 512] as const;
 export const MAX_RESIZE_ATTEMPTS = 3;
 
 const MiB = 1024 * 1024;
-
-/** "Maximum file size" in MiB, as typed. Returns bytes, or an error in words. */
-export function parseBudgetMiB(raw: string): { bytes: number | null; error: string | null } {
-  const text = raw.trim().replace(',', '.');
-  if (text === '') return { bytes: null, error: 'Enter the maximum file size in MiB, for example 0.5.' };
-  if (!/^\d+(\.\d+)?$/.test(text)) return { bytes: null, error: 'Enter a number of MiB, for example 0.5 or 12.' };
-  const n = Number(text);
-  if (!(n > 0)) return { bytes: null, error: 'The maximum file size must be above 0 MiB.' };
-  if (n > 4096) return { bytes: null, error: 'The maximum file size cannot be above 4096 MiB.' };
-  return { bytes: Math.round(n * MiB), error: null };
-}
-
-/**
- * What the budget mode tries, in order: cleanup only, then at most three smaller preset resolutions, largest first, never
- * below `floor` and only steps that would really make at least one image smaller (images are never enlarged). With
- * `floor === 'keep'` resizing is not allowed and only the cleanup attempt is planned.
- */
-export function planBudgetCandidates(rows: readonly TextureRow[], floor: ResizePreset): BudgetCandidate[] {
-  const out: BudgetCandidate[] = [{ label: 'Cleanup only (texture resolution kept)', maxSide: null, perTexture: new Map() }];
-  if (floor === 'keep') return out;
-  const largest = rows.filter((r) => r.resizable).reduce((m, r) => Math.max(m, r.width ?? 0, r.height ?? 0), 0);
-  for (const step of RESIZE_STEPS) {
-    if (step < floor || step >= largest) continue;
-    out.push({ label: `Cleanup + textures at most ${step} px`, maxSide: step, perTexture: perTextureMax(rows, { resize: step, overrides: new Map() }) });
-    if (out.length > MAX_RESIZE_ATTEMPTS) break;
-  }
-  return out;
-}
 
 // ---- what the file is made of --------------------------------------------------------------------------------------------
 
@@ -212,7 +183,20 @@ export interface ExplainInput {
   smaller: boolean;
   /** Longest side of the largest texture that could be resized in the ORIGINAL (null when there is none). */
   largestSide?: number | null;
+  /** False when no copy was written (the original was kept); nothing is then said about a copy. Default true. */
+  copyWritten?: boolean;
+  /** Lines for the placement / unit fix (see describePlacement). */
+  placementLines?: readonly string[];
+  /** Lines for the simplification (see describeSimplification). */
+  simplifyLines?: readonly string[];
+  /** Lines for a UV mapping change (see describeUvEdits). */
+  uvLines?: readonly string[];
+  /** Why a requested geometry compression was not kept. */
+  compressionSkipped?: string | null;
 }
+
+/** Ends a sentence with a period unless it already ends with one (or with ! or ?). */
+const endSentence = (s: string) => (/[.!?]$/.test(s.trimEnd()) ? s.trimEnd() : `${s}.`);
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
@@ -227,6 +211,29 @@ export function ghostText(removed: SemanticReport['removed'] | null): string | n
   return parts.length ? parts.join(', ') : null;
 }
 
+const FORMAT_NAME: Record<string, string> = { 'image/png': 'PNG', 'image/jpeg': 'JPEG', 'image/webp': 'WebP' };
+const formatName = (m: string | null | undefined): string => (m ? FORMAT_NAME[m] ?? m : 'unknown format');
+
+/** How far the chosen encoding is from the source pixels, in words (mean error in 0..255 levels, or the mean normal angle). */
+function measuredText(m: ImageOutcome['measured']): string {
+  if (!m) return '';
+  const parts: string[] = [];
+  if (m.meanAngleDeg !== undefined) parts.push(`mean angle ${m.meanAngleDeg.toFixed(2)}\u00b0`);
+  if (m.meanAngleDeg === undefined || m.meanError > 0) parts.push(`mean error ${m.meanError.toFixed(1)}`);
+  return parts.join(', ');
+}
+
+/**
+ * One texture's result when it went through re-encoding: format and bytes before and after plus the measured error
+ * (`PNG 812.4 KiB \u2192 JPEG 96.1 KiB, mean error 1.2`), or the reason it was kept.
+ */
+export function describeImageOutcome(i: ImageOutcome): string {
+  if (i.status !== 'resized') return `Kept original: ${i.reason ?? 'left unchanged'}`;
+  const resizedTo = i.fromSize && i.toSize && (i.fromSize[0] !== i.toSize[0] || i.fromSize[1] !== i.toSize[1]) ? `${i.fromSize[0]} \u00d7 ${i.fromSize[1]} \u2192 ${i.toSize[0]} \u00d7 ${i.toSize[1]}, ` : '';
+  const err = measuredText(i.measured);
+  return `${resizedTo}${formatName(i.fromMime)} ${fmt(i.fromBytes)} \u2192 ${formatName(i.toMime)} ${i.toBytes !== null ? fmt(i.toBytes) : '?'}${err ? `, ${err}` : ''}`;
+}
+
 /** What ran, what changed, what was kept and why, and (when a target was missed) what limited it, from evidence only. */
 export function explainResult(e: ExplainInput): string[] {
   const out: string[] = [];
@@ -234,16 +241,23 @@ export function explainResult(e: ExplainInput): string[] {
   if (e.budget && e.budget.chosen === null && e.budget.met && e.budget.targetBytes !== null) out.push(`Original already meets the target (${fmt(e.budget.targetBytes)}). Nothing was resized, so no texture detail was lost.`);
   if (e.applied.includes('prune')) out.push(ghost ? `Ghost data removed (data nothing in the file refers to): ${ghost}.` : 'Ghost data check ran: nothing unreferenced was found.');
   if (e.applied.includes('dedup')) out.push('Identical data payloads are stored once. Materials, meshes and parts stay separate.');
+  out.push(...(e.placementLines ?? []));
+  out.push(...(e.simplifyLines ?? []));
+  out.push(...(e.uvLines ?? []));
+  if (e.compressionSkipped) out.push(e.compressionSkipped);
   const resized = e.images.filter((i) => i.status === 'resized');
-  for (const i of resized) out.push(`Image ${i.imageIndex} (${i.materials.map((m) => m.name).join(', ') || 'no material'}) resized ${i.fromSize ? `${i.fromSize[0]} \u00d7 ${i.fromSize[1]}` : ''} to ${i.toSize ? `${i.toSize[0]} \u00d7 ${i.toSize[1]}` : '?'}${i.toBytes !== null ? `, ${fmt(i.fromBytes)} to ${fmt(i.toBytes)}` : ''}.`);
+  for (const i of resized.filter((x) => x.fromMime !== undefined)) out.push(endSentence(`Image ${i.imageIndex} (${i.materials.map((m) => m.name).join(', ') || 'no material'}): ${describeImageOutcome(i)}`));
+  for (const i of resized.filter((x) => x.fromMime === undefined)) out.push(`Image ${i.imageIndex} (${i.materials.map((m) => m.name).join(', ') || 'no material'}) resized ${i.fromSize ? `${i.fromSize[0]} \u00d7 ${i.fromSize[1]}` : ''} to ${i.toSize ? `${i.toSize[0]} \u00d7 ${i.toSize[1]}` : '?'}${i.toBytes !== null ? `, ${fmt(i.fromBytes)} to ${fmt(i.toBytes)}` : ''}.`);
   for (const i of e.images.filter((x) => x.status === 'unchanged')) out.push(`Image ${i.imageIndex} kept: ${i.reason ?? 'left unchanged'}`);
-  if (!e.smaller) out.push('The copy is not smaller than the original. Cleanup and the chosen texture settings did not save space for this file; serialization can even add a few bytes.');
+  const positionOnly = ((e.placementLines?.length ?? 0) + (e.uvLines?.length ?? 0)) > 0 && resized.length === 0 && (e.simplifyLines?.length ?? 0) === 0;
+  if (!e.smaller && e.copyWritten !== false && positionOnly) out.push('The copy is not smaller because it only changes position or UV mapping, which you asked for. It was verified and can be downloaded.');
+  else if (!e.smaller && e.copyWritten !== false) out.push('The copy is not smaller than the original. Cleanup and the chosen texture settings did not save space for this file; serialization can even add a few bytes.');
   if (e.budget) {
     for (const a of e.budget.attempts) {
       const what = a.outcome === 'verified' ? `verified, ${fmt(a.outputBytes!)}${a.metTarget ? ' (meets the target)' : a.smallerThanOriginal ? '' : ' (not smaller than the original)'}`
         : a.outcome === 'rejected' ? `${a.outputBytes !== null ? fmt(a.outputBytes) + ', ' : ''}failed verification`
           : a.outcome === 'skipped' ? `skipped: ${a.reason}` : a.outcome === 'no-change' ? `no change: ${a.reason}` : `failed: ${a.reason}`;
-      out.push(`Attempt ${a.index + 1}, ${a.label}: ${what}.`);
+      out.push(endSentence(`Attempt ${a.index + 1}, ${a.label}: ${what}`));
     }
     if (!e.budget.met && e.budget.targetBytes !== null) out.push(...limitingFactor(e));
   }

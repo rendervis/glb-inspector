@@ -14,8 +14,8 @@ describe('hard limits', () => {
   it('are not reachable from the Budgets code', () => {
     expect(settings).not.toMatch(/safety\/limits/);
   });
-  it('have 22 documented limits with rationale', () => {
-    expect(LIMIT_NAMES).toHaveLength(22);
+  it('have 24 documented limits with rationale', () => {
+    expect(LIMIT_NAMES).toHaveLength(24);
     for (const n of LIMIT_NAMES) expect(HARD_LIMITS[n].rationale.length).toBeGreaterThan(10);
   });
   it('the abandoned-parser cap is 1, which the single ParserSlot enforces structurally', () => {

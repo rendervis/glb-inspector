@@ -62,6 +62,12 @@ The audit text itself is the owner's work. Earlier "Codex" labels were left as t
 **Owner.** Supplied the 0.5.0 review (findings F1 to F4) and asked for a closing round without new features.
 **Kiro (the Kiro agent in this IDE session).** Reproduced each finding before fixing it (unit tests that failed on 0.5.0, and the browser script run against the 0.5.0 build), fixed the budget workflow (F1, F2), the size breakdown (F3) and the texts (F4), and ran the whole flow on a real furniture model (the CC0 SheenChair). That run found that texture names were lost by the library on every rewrite (the verification blocked the copy); the transform now carries them over.
 
+## Owner and Kiro: destination-ready (version 0.6.0)
+The spec `destination-ready` (`.kiro/specs/destination-ready/`: requirements, design, 18 top-level tasks with checkpoints) was written with Kiro's spec workflow. Each task was executed by Kiro's `spec-task-execution` sub-agent, one task (or one group of tasks on separate files) at a time, with the main agent reviewing each report before marking the task done: destination profiles and the verdict, budgets that drive Reduce file size, the inspector that follows Original / Optimized, the JSON v2 and HTML reports, the expected-change manifest, texture re-encoding, Draco and Meshopt, placement and unit fixes, shape-preserving simplification and Edit mode. Unit and property tests were written with each task and the browser scripts were updated by the agent. The agent then ran every browser suite in headless Chrome (28 November 2026, software WebGL). The run found two product problems, which were fixed: Edit detail pushed Download out of the visible strip at 1024x600, and a compression that made the file larger was kept. It also found script defects (texts the app does not render, a whole 13 MB download in one DevTools reply). After the fixes every suite passed. The owner still decides what is published.
+
+## Owner and Kiro: editor-ux-fixes (version 0.6.1)
+The owner listed ten problems found in a review of 0.6.0. The spec `editor-ux-fixes` (`.kiro/specs/editor-ux-fixes/`: requirements, design, tasks) was written with Kiro's spec workflow (clarify, requirements, design, tasks, review). Each task was executed by Kiro's `spec-task-execution` sub-agent, one task at a time, with the main agent reviewing each report. After the browser suites ran, an interactive check drove the running app (headless Chrome with software WebGL) and read every screenshot; it found 15 defects, which were fixed with regression tests. The owner still decides what is published.
+
 ## Deviations from the Kiro spec, decided during implementation
 - **Texture names and extras are restored after the library writes the file** (v0.5.1): a small post-write step in the Transform_Module, because glTF-Transform has no texture object. Found on a real model, not in the spec.
 - **Budget mode is a plan inside the existing session** (v0.5.0): `OptimizeSession.start` accepts an ordered list of candidates and runs them in one run, instead of a second session class, so the single deadline, the single meter, cancel and release stay in one place.
@@ -81,7 +87,8 @@ The audit text itself is the owner's work. Earlier "Codex" labels were left as t
 
 ## Kiro features that were NOT used
 
-- Kiro hooks, steering files, MCP servers, powers and the `spec-task-execution` task runner were **not** used. (Implementation was done directly by the agent, not by delegating tasks to that sub-agent.) The `createHook` tool was not available in this session, no power or MCP server is installed, and no steering file was written.
+- Kiro hooks, steering files, MCP servers and powers were **not** used. The `createHook` tool was not available in this session, no power or MCP server is installed, and no steering file was written.
+- The `spec-task-execution` task runner was **not** used up to 0.5.1 (implementation was done directly by the agent). From 0.6.0 (`destination-ready`) every task was run through it.
 - The `semantic_reviewer` agent was not run: the folder is not a git repository, so there is no diff for it to review.
 
 If any of these is used later, add it here with what it actually produced.

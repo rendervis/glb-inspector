@@ -19,11 +19,11 @@ import { emptySceneIndex } from '../sceneIndex';
 import { DEFAULT_BUDGETS } from '../settings';
 import { parsedOf } from '../testUtils';
 import { Hierarchy } from './hierarchy';
-import { InspectorView, ORIGINAL_CONTEXT_NOTE, type InspectorContext } from './inspectorView';
+import { InspectorView, type InspectorContext } from './inspectorView';
 import { buildCardModel } from './issueActions';
 import { renderOptimizeStrip } from './optimizeStrip';
 import { ESTIMATE_LABEL, ESTIMATE_NOTE, NO_PREVIEW_READY, deriveStripModel } from './optimizeStripModel';
-import { done, stripState, verification } from './stripTestKit';
+import { done, stripState, verification, KEY, kitEstimate } from './stripTestKit';
 
 const decodeImage = async (bytes: Uint8Array) => { const { width, height } = decodePng(bytes); return { width, height }; };
 async function context(glb: Uint8Array, over: Partial<InspectorContext> = {}): Promise<InspectorContext> {
@@ -35,14 +35,14 @@ async function context(glb: Uint8Array, over: Partial<InspectorContext> = {}): P
   const analysis = { status: 'done', measurements } as const;
   return { inspection: buildInspection({ state, analysis, budgets: DEFAULT_BUDGETS, source })!, source, selected: null, analysis, previewAvailable: true, ...over };
 }
-const noop = () => ({ onCleanup: vi.fn(), onResize: vi.fn(), onPreview: vi.fn(), onCancel: vi.fn(), onDownload: vi.fn(), onVariant: vi.fn(), onAdvancedToggle: vi.fn(), onOptions: vi.fn(), onMax: vi.fn(), onDiscard: vi.fn() });
-const verified = (over = {}) => stripState({ state: done(verification(2000, 1000)), copyKey: optionsKey(DEFAULT_STRIP_OPTIONS), ...over });
+const noop = () => ({ onCleanup: vi.fn(), onPreview: vi.fn(), onCancel: vi.fn(), onDownload: vi.fn(), onVariant: vi.fn(), onAdvancedToggle: vi.fn(), onOptions: vi.fn(), onMax: vi.fn(), onDiscard: vi.fn() });
+const verified = (over = {}) => stripState({ state: done(verification(2000, 1000)), copyKey: optionsKey(DEFAULT_STRIP_OPTIONS, KEY), ...over });
 
 describe('P2-06: estimates are visibly estimates', () => {
   it('before a run the estimate is labelled "Estimated ...", changed values carry "~", and a visible note explains it', () => {
     const root = document.createElement('div');
     document.body.append(root);
-    const model = deriveStripModel(stripState({ options: { ...DEFAULT_STRIP_OPTIONS, resize: 512 } }));
+    const model = deriveStripModel(stripState({ estimate: kitEstimate(DEFAULT_STRIP_OPTIONS, new Map([[0, 512], [1, 512]])) }));
     expect(model.column.label).toBe(ESTIMATE_LABEL);
     renderOptimizeStrip(root, model, noop());
     const note = root.querySelector('#opt-estimate-note')!;
@@ -106,16 +106,16 @@ describe('P2-07: the object tree works from the keyboard without a click', () =>
 });
 
 describe('P2-08: original and copy are never confused', () => {
-  it('while the copy is on screen, every inspector panel says it describes the original file', async () => {
+  it('when a copy exists, every inspector panel says which model it shows; with no copy there is no line', async () => {
     const root = document.createElement('aside');
     document.body.append(root);
     const view = new InspectorView(root, { onSelect: vi.fn(), onCancelAnalysis: vi.fn(), onRetryAnalysis: vi.fn() });
-    view.update(await context(buildCleanTexturedGlb(), { showingCopy: true }));
-    const notes = [...root.querySelectorAll('[data-context="original"]')];
+    view.update(await context(buildCleanTexturedGlb(), { contextLine: 'Showing data for: Optimized copy', shown: 'copy' }));
+    const notes = [...root.querySelectorAll('[data-context]')];
     expect(notes.length).toBe(3); // Issues, Materials, Textures
-    for (const n of notes) expect(n.textContent).toContain(ORIGINAL_CONTEXT_NOTE);
-    view.update(await context(buildCleanTexturedGlb(), { showingCopy: false }));
-    expect(root.querySelectorAll('[data-context="original"]')).toHaveLength(0);
+    for (const n of notes) expect(n.textContent).toBe('Showing data for: Optimized copy');
+    view.update(await context(buildCleanTexturedGlb(), { contextLine: null }));
+    expect(root.querySelectorAll('[data-context]')).toHaveLength(0);
   });
   it('without a working 3D view the strip says the copy is verified but not shown, and Download stays available', () => {
     const m = deriveStripModel(verified({ variant: 'optimized', rendering: false }));

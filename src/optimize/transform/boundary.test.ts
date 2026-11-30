@@ -6,7 +6,7 @@ const moduleFiles = Object.entries(sources).filter(([path]) => !/\.test\.ts$/.te
 
 describe('Transform_Module boundary', () => {
   it('finds the module files', () => {
-    expect(moduleFiles.map(([p]) => p).sort()).toEqual(['./apply.ts', './glbIO.ts', './index.ts', './scan.ts', './supported.ts', './textureIdentity.ts', './types.ts']);
+    expect(moduleFiles.map(([p]) => p).sort()).toEqual(['./apply.ts', './glbIO.ts', './index.ts', './scan.ts', './supported.ts', './tangentFrame.ts', './textureIdentity.ts', './types.ts']);
   });
   it('imports only @gltf-transform packages and files in its own folder', () => {
     for (const [path, text] of moduleFiles) {

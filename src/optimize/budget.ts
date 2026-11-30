@@ -21,6 +21,10 @@ export interface MemoryInputs {
   vertices: number | null;
   indices: number | null;
   resizes: readonly ResizeWorkItem[];
+  /** Decoded RGBA bytes (width x height x 4) of the largest image being re-encoded; 0 or absent when nothing is encoded. */
+  encodeRgbaBytes?: number;
+  /** Triangles of the largest mesh when the run simplifies; 0 or absent otherwise. */
+  simplifyTriangles?: number;
 }
 
 export interface MemoryEstimate {
@@ -31,12 +35,41 @@ export interface MemoryEstimate {
     workingDocument: number;
     output: number;
     resizeWorkingSets: number;
+    /** Re-encoding: the decoded source, the candidate pixels and the decoded candidate, three RGBA buffers of the largest image. */
+    encodeWorkingSet: number;
+    /** Simplification: index and position copies, the scaled positions and the grid of the deviation measurement, about 64 bytes per triangle of the largest mesh. */
+    simplifyWorkingSet: number;
     verification: number;
     previews: number;
   };
 }
 
 export type EstimateResult = { ok: true; estimate: MemoryEstimate } | { ok: false; reason: string };
+
+/** Estimated working bytes per triangle of the largest mesh while it is simplified and measured. */
+export const SIMPLIFY_BYTES_PER_TRIANGLE = 64;
+
+/** Triangles of the mesh with the most triangles (all its primitives), from the declared accessor counts; 0 when none can be read. */
+export function largestMeshTriangles(json: unknown): number {
+  const root = (typeof json === 'object' && json !== null ? json : {}) as { meshes?: unknown; accessors?: unknown };
+  const accessors = Array.isArray(root.accessors) ? root.accessors : [];
+  const countOf = (i: unknown): number => {
+    const a = typeof i === 'number' ? accessors[i] : null;
+    return typeof a === 'object' && a !== null && typeof (a as { count?: unknown }).count === 'number' ? (a as { count: number }).count : 0;
+  };
+  let largest = 0;
+  for (const mesh of Array.isArray(root.meshes) ? root.meshes : []) {
+    const prims = typeof mesh === 'object' && mesh !== null && Array.isArray((mesh as { primitives?: unknown }).primitives) ? (mesh as { primitives: unknown[] }).primitives : [];
+    let total = 0;
+    for (const p of prims) {
+      if (typeof p !== 'object' || p === null) continue;
+      const prim = p as { indices?: unknown; attributes?: { POSITION?: unknown } };
+      total += Math.floor((prim.indices !== undefined ? countOf(prim.indices) : countOf(prim.attributes?.POSITION)) / 3);
+    }
+    largest = Math.max(largest, total);
+  }
+  return largest;
+}
 
 /** Working set of one resize: encoded in, decoded + ImageData, resampled + ImageData, encoded out. */
 export function resizeWorkingSet(r: ResizeWorkItem): number {
@@ -57,6 +90,8 @@ export function estimateOptimizeMemory(input: MemoryInputs): EstimateResult {
     workingDocument: fileBytes,
     output: fileBytes,
     resizeWorkingSets: largest.reduce((a, b) => a + b, 0),
+    encodeWorkingSet: 3 * (input.encodeRgbaBytes ?? 0),
+    simplifyWorkingSet: SIMPLIFY_BYTES_PER_TRIANGLE * (input.simplifyTriangles ?? 0),
     verification: fileBytes + decodedTextureBytes,
     previews: 2 * preview,
   };

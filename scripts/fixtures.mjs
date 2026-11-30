@@ -1,6 +1,6 @@
 // Small deterministic GLB fixtures with known defects and clean controls. Original content, generated locally.
 // Each builder documents the exact values the analysis is expected to report.
-import { buildCheckerPng, cubeData, packGlb } from './glbBuilder.mjs';
+import { buildCheckerPng, buildFurnitureDocument, cubeData, packGlb } from './glbBuilder.mjs';
 import { encodePng } from './pngTools.mjs';
 
 const ARRAY_BUFFER = 34962;
@@ -401,7 +401,7 @@ export function buildOptimizeFixtureGlb() {
   return w.finish(optimizeJson(w, parts));
 }
 
-/** The optimize fixture with one unsupported structure added. kind: draco | nested-unknown-extension | webp-image | external-uri | required-unknown | instancing | not-glb */
+/** The optimize fixture with one unsupported structure added. kind: draco | nested-unknown-extension | avif-image | external-uri | required-unknown | instancing | not-glb */
 export function buildUnsupportedOptimizeGlb(kind) {
   const w = new Writer();
   const parts = optimizeParts(w);
@@ -414,8 +414,8 @@ export function buildUnsupportedOptimizeGlb(kind) {
     case 'nested-unknown-extension':
       json.materials[0].extensions = { VENDOR_unknown_shine: { amount: 1 } }; // not declared in extensionsUsed
       break;
-    case 'webp-image':
-      json.images[0].mimeType = 'image/webp';
+    case 'avif-image':
+      json.images[0].mimeType = 'image/avif'; // WebP is supported since 0.6.0
       break;
     case 'external-uri':
       json.images[0] = { name: 'wood', uri: 'textures/wood.png' };
@@ -765,5 +765,163 @@ export function buildLoungeChairGlb() {
     samplers: [{ magFilter: 9729, minFilter: 9987, wrapS: 10497, wrapT: 10497 }],
     extensionsUsed: ['KHR_materials_variants'],
     extensions: { KHR_materials_variants: { variants: [{ name: 'Slate blue' }, { name: 'Sand' }] } },
+  });
+}
+
+/**
+ * The side table exported in centimetres and lifted 30 cm off the floor: an export root node scales the whole table
+ * by 100 and raises it by 30 file units. Read as metres it measures 60 x 74 x 60 and its lowest point is Y = 30.
+ * Expected: size [60, 74, 60], min Y 30, not on the floor and not in metres. With "Place on floor and centre" and
+ * "Centimetres -> metres" it becomes 0.60 x 0.74 x 0.60 m on Y = 0.
+ */
+export function buildCentimetreTableGlb() {
+  const { json, bin } = buildFurnitureDocument({ dense: false });
+  json.nodes.push({ name: 'ExportRoot', children: [0], translation: [0, 30, 0], scale: [100, 100, 100] });
+  json.scenes[0].nodes = [json.nodes.length - 1];
+  return packGlb(json, bin);
+}
+/**
+ * A side table whose tabletop wood texture is tiled: the top maps one 0.2 m square tile per UV unit (UVs run 0..3) and the sampler repeats.
+ * Parts: TableTop (textured, tiled), LowerShelf and four legs (plain, UVs 0..1 and no texture). One mesh per part.
+ */
+export function buildTiledTableGlb() {
+  const w = new Writer();
+  const png = w.image(oakPng(256));
+  const part = (size, tiled = false) => {
+    const c = cubeData();
+    const pos = Float32Array.from(c.positions, (v, i) => v * size[i % 3]);
+    // `tiled`: a world mapping, one 0.2 m square tile per UV unit on every face. Otherwise the cube's own 0..1 UVs.
+    const uv = Float32Array.from(c.uvs);
+    if (tiled) {
+      for (let k = 0; k < uv.length / 2; k++) {
+        const n = [0, 1, 2].map((a) => Math.abs(c.normals[k * 3 + a]));
+        const axes = [0, 1, 2].filter((a) => a !== n.indexOf(Math.max(...n)));
+        uv[k * 2] = (pos[k * 3 + axes[0]] + 0.3) / 0.2; uv[k * 2 + 1] = (pos[k * 3 + axes[1]] + 0.3) / 0.2;
+      }
+    }
+    return { POSITION: w.vec3(pos), NORMAL: w.vec3(c.normals, false), TEXCOORD_0: w.vec2(uv), indices: w.indices(c.indices) };
+  };
+  const defs = [
+    ['TableTop', [0.6, 0.04, 0.6], [0, 0.72, 0], 0, true],
+    ['LowerShelf', [0.5, 0.02, 0.5], [0, 0.25, 0], 1, false],
+    ['Leg_FrontLeft', [0.04, 0.7, 0.04], [-0.27, 0.35, 0.27], 1, false],
+    ['Leg_FrontRight', [0.04, 0.7, 0.04], [0.27, 0.35, 0.27], 1, false],
+    ['Leg_BackLeft', [0.04, 0.7, 0.04], [-0.27, 0.35, -0.27], 1, false],
+    ['Leg_BackRight', [0.04, 0.7, 0.04], [0.27, 0.35, -0.27], 1, false],
+  ];
+  const meshes = [], nodes = [{ name: 'TiledTable', children: [] }];
+  for (const [name, size, t, material, tiled] of defs) {
+    const { indices, ...attributes } = part(size, tiled);
+    meshes.push({ name: `${name}Mesh`, primitives: [{ attributes, indices, material }] });
+    nodes[0].children.push(nodes.length);
+    nodes.push({ name, mesh: meshes.length - 1, translation: t });
+  }
+  return w.finish({
+    asset: { version: '2.0', generator: 'GLB Inspector sample generator (original content)', copyright: 'GLB Inspector contributors, MIT License' },
+    scene: 0, scenes: [{ name: 'Scene', nodes: [0] }], nodes, meshes,
+    materials: [
+      { name: 'TiledOak', pbrMetallicRoughness: { baseColorTexture: { index: 0 }, metallicFactor: 0, roughnessFactor: 0.6 } },
+      plainMaterial('DarkWood', [0.24, 0.15, 0.11, 1]),
+    ],
+    textures: [{ source: 0, sampler: 0 }],
+    images: [{ name: 'oak_tiled', bufferView: png, mimeType: 'image/png' }],
+    samplers: [{ magFilter: 9729, minFilter: 9987, wrapS: 10497, wrapT: 10497 }],
+  });
+}
+
+/**
+ * A cube whose only top-level node ("Slider") is moved by an animation (translation, 0 s to 1 s). Moving that node would
+ * conflict with the animation, so the editor's pivot controls must be disabled with a reason that names "Slider".
+ * Bounds (rest pose): x, y and z -0.5..0.5.
+ */
+export function buildAnimatedRootGlb() {
+  const w = new Writer();
+  const cube = addCube(w);
+  const times = w.accessor(w.typed(Float32Array.from([0, 1])), FLOAT, 2, 'SCALAR', { min: [0], max: [1] });
+  const values = w.vec3(Float32Array.from([0, 0, 0, 1, 0, 0]));
+  return w.finish({
+    scene: 0, scenes: [{ nodes: [0] }],
+    nodes: [{ name: 'Slider', mesh: 0 }],
+    meshes: [{ name: 'SliderMesh', primitives: [{ ...cube, material: 0 }] }],
+    materials: [plainMaterial('Plain')],
+    animations: [{ name: 'Slide', samplers: [{ input: times, output: values, interpolation: 'LINEAR' }], channels: [{ sampler: 0, target: { node: 0, path: 'translation' } }] }],
+  });
+}
+
+/**
+ * UV flow fixture (task 29.2): two tiled parts that share ONE texture (oak, 256 px) at different densities, plus an unused material
+ * so that "Create optimized copy" always has something to clean up.
+ *  - TiledQuad : a 2-triangle quad 1.2 m x 0.6 m in the XY plane (z = -1), 4 vertices, UV = ((x + 0.6) / 1.2 * 6, y / 0.6 * 3)
+ *                -> one repeat is 0.2 m x 0.2 m (1280 px/m).
+ *  - DenseTop  : a flat 20 x 20 grid (800 triangles, 441 vertices), 1 m x 1 m in the XZ plane at y = 0.8, UV = ((x + 0.5) * 2, (z + 0.5) * 2)
+ *                -> one repeat is 0.5 m x 0.5 m (512 px/m). The grid is exactly flat, so it simplifies with no shape change.
+ * Both UV mappings are affine in the position, which is how the browser script computes the expected UVs of any (also simplified) copy.
+ * Total: 802 triangles. World bounds: x -0.6..0.6, y 0..0.8, z -1..0.5.
+ */
+export function buildUvFlowsGlb() {
+  const w = new Writer();
+  const png = w.image(oakPng(256));
+  const quad = (() => {
+    const pos = Float32Array.from([-0.6, 0, 0, 0.6, 0, 0, 0.6, 0.6, 0, -0.6, 0.6, 0]);
+    const uv = Float32Array.from([0, 0, 6, 0, 6, 3, 0, 3]);
+    const nrm = Float32Array.from([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]);
+    return { POSITION: w.vec3(pos), NORMAL: w.vec3(nrm, false), TEXCOORD_0: w.vec2(uv), indices: w.indices([0, 1, 2, 0, 2, 3]) };
+  })();
+  const N = 20;
+  const dense = (() => {
+    const pos = new Float32Array((N + 1) * (N + 1) * 3), uv = new Float32Array((N + 1) * (N + 1) * 2), nrm = new Float32Array((N + 1) * (N + 1) * 3);
+    for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) {
+      const k = j * (N + 1) + i, x = i / N - 0.5, z = j / N - 0.5;
+      pos.set([x, 0, z], k * 3); uv.set([(x + 0.5) * 2, (z + 0.5) * 2], k * 2); nrm.set([0, 1, 0], k * 3);
+    }
+    const idx = [];
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+      const a = j * (N + 1) + i, b = a + 1, c = a + (N + 1), d = c + 1;
+      idx.push(a, c, b, b, c, d);
+    }
+    return { POSITION: w.vec3(pos), NORMAL: w.vec3(nrm, false), TEXCOORD_0: w.vec2(uv), indices: w.indices(idx) };
+  })();
+  const prim = ({ indices, ...attributes }) => ({ attributes, indices, material: 0 });
+  return w.finish({
+    scene: 0, scenes: [{ name: 'Scene', nodes: [0] }],
+    nodes: [{ name: 'UvFlows', children: [1, 2] }, { name: 'TiledQuad', mesh: 0, translation: [0, 0, -1] }, { name: 'DenseTop', mesh: 1, translation: [0, 0.8, 0] }],
+    meshes: [{ name: 'TiledQuadMesh', primitives: [prim(quad)] }, { name: 'DenseTopMesh', primitives: [prim(dense)] }],
+    materials: [
+      { name: 'TiledOak', pbrMetallicRoughness: { baseColorTexture: { index: 0 }, metallicFactor: 0, roughnessFactor: 0.6 } },
+      plainMaterial('UnusedGrey', [0.5, 0.5, 0.5, 1]),
+    ],
+    textures: [{ source: 0, sampler: 0 }],
+    images: [{ name: 'oak_tiled', bufferView: png, mimeType: 'image/png' }],
+    samplers: [{ magFilter: 9729, minFilter: 9987, wrapS: 10497, wrapT: 10497 }],
+  });
+}
+
+/**
+ * A single 1.2 m x 1.2 m quad "NormalQuad", tilted 30 degrees about X, with a tiled oak base colour and a tiled fabric normal map
+ * (requirement 15.6: the shading of a rotated UV mapping must match between the Working_Preview and the reopened download).
+ * UV = ((x + 0.6) / 0.6, (y + 0.6) / 0.6) (two repeats each way), so the mapping is affine in the position. With `tangent` the
+ * primitive carries an authored TANGENT attribute (1, 0, 0, 1); without it the viewer derives the tangent frame from the UVs.
+ * Two triangles, so no simplification applies.
+ */
+export function buildNormalMappedUvGlb({ tangent = true } = {}) {
+  const w = new Writer();
+  const colour = w.image(oakPng(128)), normal = w.image(fabricNormalPng(128));
+  const pos = Float32Array.from([-0.6, -0.6, 0, 0.6, -0.6, 0, 0.6, 0.6, 0, -0.6, 0.6, 0]);
+  const attributes = {
+    POSITION: w.vec3(pos),
+    NORMAL: w.vec3(Float32Array.from([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]), false),
+    TEXCOORD_0: w.vec2(Float32Array.from([0, 0, 2, 0, 2, 2, 0, 2])),
+  };
+  if (tangent) attributes.TANGENT = w.vec4(Float32Array.from([1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1]));
+  const indices = w.indices([0, 1, 2, 0, 2, 3]);
+  const half = (-30 * Math.PI) / 360;
+  return w.finish({
+    scene: 0, scenes: [{ name: 'Scene', nodes: [0] }],
+    nodes: [{ name: 'NormalMapped', children: [1] }, { name: 'NormalQuad', mesh: 0, rotation: [Math.sin(half), 0, 0, Math.cos(half)] }],
+    meshes: [{ name: 'NormalQuadMesh', primitives: [{ attributes, indices, material: 0 }] }],
+    materials: [{ name: 'Fabric', pbrMetallicRoughness: { baseColorTexture: { index: 0 }, metallicFactor: 0, roughnessFactor: 0.6 }, normalTexture: { index: 1, scale: 1 } }],
+    textures: [{ source: 0, sampler: 0 }, { source: 1, sampler: 0 }],
+    images: [{ name: 'oak_colour', bufferView: colour, mimeType: 'image/png' }, { name: 'fabric_normal', bufferView: normal, mimeType: 'image/png' }],
+    samplers: [{ magFilter: 9729, minFilter: 9987, wrapS: 10497, wrapT: 10497 }],
   });
 }

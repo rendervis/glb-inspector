@@ -175,26 +175,26 @@ describe('C1: one explicit lifecycle for the previous copy', () => {
     expect(release).not.toHaveBeenCalled();
     expect(h.session.createDownload()).not.toBeNull(); // the kept copy can still be downloaded
   });
-  it('success -> accepted rerun releases the previous copy BEFORE any new worker exists', async () => {
-    const order: string[] = [];
-    const h = makeSession({ auto: true, release: () => order.push(`release(workers=${h.run.transforms.length})`) });
+  it('success -> accepted rerun keeps the previous copy until a verified copy replaces it; cancel keeps it (R17.9, R17.10)', async () => {
+    const release = vi.fn();
+    const h = makeSession({ auto: true, release });
     await run(h);
-    const before = h.run.transforms.length;
+    const previous = h.session.currentResult();
+    expect(previous).not.toBeNull();
     h.session.start(fixtureInput({ perTexture: new Map([[0, 16]]) }));
-    expect(order).toEqual([`release(workers=${before})`]); // released, and no new transform worker yet
+    expect(release).not.toHaveBeenCalled(); // the previous copy stays attached while the new run works
     expect(h.session.getState().status).toBe('running');
     h.session.cancel();
-    expect(h.session.getState()).toEqual({ status: 'cancelled' });
-    expect(h.session.currentResult()).toBeNull(); // nothing stale left to show
+    expect(h.session.getState()).toEqual({ status: 'cancelled', kept: previous });
+    expect(h.session.currentResult()).toBe(previous); // the last valid copy is still the session's result
   });
-  it('repeated runs release exactly one previous copy each time and leave nothing behind', async () => {
+  it('repeated runs never release the copy they replace (the verified replacement is the release) and leave nothing behind', async () => {
     const release = vi.fn();
     const h = makeSession({ auto: true, release });
     for (let i = 0; i < 4; i++) await run(h, new Map([[0, 32 - i * 4]]));
-    expect(release).toHaveBeenCalledTimes(3); // runs 2, 3 and 4 each released the one before
+    expect(release).not.toHaveBeenCalled();
     expect(h.session.stats).toMatchObject({ liveResources: 0, liveUrls: 0, meterBytes: 0 });
-  });
-  it('discard releases a kept copy too', async () => {
+  });  it('discard releases a kept copy too', async () => {
     const release = vi.fn();
     const h = makeSession({ auto: true, release });
     await run(h);

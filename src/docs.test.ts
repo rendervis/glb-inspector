@@ -37,7 +37,7 @@ describe('contest-readiness documents', () => {
 describe('optimize workflow documentation', () => {
   it('the README describes the workflow, its limits and its out-of-scope items', () => {
     expect(readme).toContain('## Reduce file size');
-    for (const phrase of ['Inspect', 'Compare', 'Download', 'signed percentage', 'before anything is rewritten', 'docs/SAFETY.md', 'geometry simplification, UV repair and topology repair', '@gltf-transform']) expect(readme, phrase).toContain(phrase);
+    for (const phrase of ['Inspect', 'Compare', 'Download', 'signed percentage', 'before anything is rewritten', 'docs/SAFETY.md', 'UV unwrapping or repacking, texture re-baking', '@gltf-transform']) expect(readme, phrase).toContain(phrase);
   });
   it('the README names the reference-ui-finish changes', () => {
     expect(readme).not.toContain('"Reduced by" wording');
@@ -48,7 +48,7 @@ describe('optimize workflow documentation', () => {
   it('the README describes the Reduce file size flow, the budget mode and what is claimed', () => {
     for (const phrase of [
       'Inspect furniture models. Reduce file size. Preserve configurable parts.', 'Rescue Lab', 'Create optimized copy', 'Download optimized GLB', 'Original size \u2192 Optimized size \u00b7 X% smaller',
-      'Other model data', 'ghost data', 'Proof of preservation', 'Fit to a file-size budget', 'Maximum file size', 'Lowest allowed texture resolution', 'Every attempt starts from the original',
+      'Other model data', 'ghost data', 'Proof of preservation', 'Budgets drive Reduce file size', 'Edit budgets', 'Lowest allowed texture resolution', 'Every attempt starts from the original',
       'stops at the first verified copy', 'one** run deadline', 'original stays the best version', 'Partly checked', 'Not applicable',
     ]) expect(readme, phrase).toContain(phrase);
   });

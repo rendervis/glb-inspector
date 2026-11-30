@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { optimizeGlb } from './transform';
-import { fixture, gradientPng, imageBytesOf, patchGlb } from './transform/testKit';
-import { compareSemantics, sideOf, unreadableReport, type SemanticReport } from './semantics';
+import { fixture, gradientPng, imageBytesOf, jsonOf, patchGlb } from './transform/testKit';
+import { compareSemantics, expectedFromResizeManifest, NO_CHANGES, placedMatrix, sideOf, unreadableReport, type SemanticReport } from './semantics';
 import { digestBytes } from './digest';
 
 type Json = Record<string, unknown>;
@@ -42,11 +42,11 @@ describe('the real cleanup preserves everything', () => {
     const png = new Uint8Array(gradientPng(32, 32));
     const out = await optimizeGlb(fixture(), { dedup: false, prune: false, resizedImages: new Map([[0, { bytes: png, mimeType: 'image/png', width: 32, height: 32, fromBytes: imageBytesOf(fixture(), 0).byteLength }]]) });
     if (!out.ok) throw new Error('x');
-    const manifest = [{ imageIndex: 0, digest: digestBytes(png), width: 32, height: 32, byteLength: png.byteLength }];
-    expect(compareSemantics(side(fixture()), side(out.output), manifest).allPreserved).toBe(true);
+    const manifest = [{ imageIndex: 0, digest: digestBytes(png), width: 32, height: 32, byteLength: png.byteLength, mimeType: 'image/png' }];
+    expect(compareSemantics(side(fixture()), side(out.output), expectedFromResizeManifest(manifest)).allPreserved).toBe(true);
     // without the manifest, or with a manifest for a different size, the new image is a change
     expect(status(compareSemantics(side(fixture()), side(out.output)), 'materials').status).toBe('changed');
-    expect(status(compareSemantics(side(fixture()), side(out.output), [{ ...manifest[0]!, width: 16 }]), 'materials').status).toBe('changed');
+    expect(status(compareSemantics(side(fixture()), side(out.output), expectedFromResizeManifest([{ ...manifest[0]!, width: 16 }])), 'materials').status).toBe('changed');
   });
   it('a file compared with itself is preserved', () => {
     expect(compareSemantics(side(fixture()), side(fixture())).allPreserved).toBe(true);
@@ -106,6 +106,15 @@ describe('equivalent representations are not flagged', () => {
     })));
     expect(status(r, 'materials').status).toBe('preserved');
   });
+  it('an explicit normalTexture.scale 1 and occlusionTexture.strength 1 equal the omitted defaults; other values are still a change', async () => {
+    const withTex = (normal: Json, occlusion: Json) => (j: Json) => { const m = mats(j)[0]!; m.normalTexture = { index: 0, ...normal }; m.occlusionTexture = { index: 0, ...occlusion }; };
+    const orig = patchGlb(fixture(), withTex({ scale: 1 }, { strength: 1 }));
+    const out = await optimizeGlb(orig, { dedup: true, prune: true });
+    if (!out.ok) throw new Error(out.error.message);
+    expect(status(compareSemantics(side(orig), side(out.output)), 'materials').status).toBe('preserved');
+    expect(status(compareSemantics(side(orig), side(patchGlb(out.output, withTex({ scale: 0.5 }, {})))), 'materials').status).toBe('changed');
+    expect(status(compareSemantics(side(orig), side(patchGlb(out.output, withTex({}, { strength: 0.5 })))), 'materials').status).toBe('changed');
+  });
 });
 
 describe('unreadable input', () => {
@@ -114,5 +123,56 @@ describe('unreadable input', () => {
     expect(r.allPreserved).toBe(false);
     expect(r.checks[0]).toMatchObject({ status: 'not-checked', details: ['The copy could not be read.'] });
     expect(sideOf(new ArrayBuffer(4))).toBeNull();
+  });
+});
+describe('ExpectedChanges beyond images', () => {
+  const rootsOf = (j: Json) => (((j.scenes as Array<Json>)[0]!.nodes) as number[]);
+  const placementCopy = (factor: number, offset: number[], moveOther = false) => {
+    const orig = patchGlb(fixture(), (j) => { const n = nodes(j)[rootsOf(j)[0]!]!; delete n.matrix; n.translation = [1, 2, 3]; n.scale = [1, 1, 1]; });
+    const copy = patchGlb(orig, (j) => {
+      const n = nodes(j)[rootsOf(j)[0]!]!;
+      n.translation = [factor + offset[0]!, 2 * factor + offset[1]!, 3 * factor + offset[2]!];
+      n.scale = [factor, factor, factor];
+      if (moveOther) { const child = nodes(j).find((x, i) => !rootsOf(j).includes(i) && x.translation !== undefined) ?? nodes(j).find((_x, i) => !rootsOf(j).includes(i))!; child.translation = [9, 9, 9]; }
+    });
+    return { orig, copy, root: rootsOf(jsonOf(orig))[0]! };
+  };
+  it('placedMatrix equals T(offset)*S(factor)*M for a translation/scale matrix', () => {
+    const m = [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 1, 2, 3, 1];
+    expect(placedMatrix(m, 3, [10, 20, 30])).toEqual([6, 0, 0, 0, 0, 6, 0, 0, 0, 0, 6, 0, 13, 26, 39, 1]);
+  });
+  it('a placed TRS root is accepted when it matches t\' = f*t + offset, s\' = f*s; without the placement it moved', () => {
+    const { orig, copy, root } = placementCopy(2, [5, 0, -1]);
+    const expected = { ...NO_CHANGES, placement: { factor: 2, offset: [5, 0, -1] as [number, number, number], roots: [root] } };
+    expect(status(compareSemantics(side(orig), side(copy), expected), 'transforms').status).toBe('preserved');
+    expect(status(compareSemantics(side(orig), side(copy)), 'transforms').status).toBe('changed');
+    expect(status(compareSemantics(side(orig), side(copy), { ...expected, placement: { ...expected.placement, offset: [5, 0, 0] } }), 'transforms').status).toBe('changed');
+  });
+  it('a placed matrix root is accepted, and a moved non-root node is still a change', () => {
+    const orig = patchGlb(fixture(), (j) => { const n = nodes(j)[rootsOf(j)[0]!]!; delete n.translation; delete n.rotation; delete n.scale; n.matrix = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 2, 3, 1]; });
+    const root = rootsOf(jsonOf(orig))[0]!;
+    const copy = patchGlb(orig, (j) => { nodes(j)[root]!.matrix = [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 7, 4, 6, 1]; });
+    const expected = { ...NO_CHANGES, placement: { factor: 2, offset: [5, 0, 0] as [number, number, number], roots: [root] } };
+    expect(status(compareSemantics(side(orig), side(copy), expected), 'transforms').status).toBe('preserved');
+    const moved = placementCopy(2, [0, 0, 0], true);
+    const e2 = { ...NO_CHANGES, placement: { factor: 2, offset: [0, 0, 0] as [number, number, number], roots: [moved.root] } };
+    expect(status(compareSemantics(side(moved.orig), side(moved.copy), e2), 'transforms').status).toBe('changed');
+  });
+  it('a primitive listed as simplified is compared by shape (an unchanged copy passes); unlisted primitives stay exact', () => {
+    const j = jsonOf(fixture());
+    const mesh = (j.nodes as Array<Json>).find((n) => typeof n.mesh === 'number')!.mesh as number;
+    const listed = { ...NO_CHANGES, geometry: new Map([[`${mesh}/0`, { kind: 'simplified' as const, toleranceM: 0.001 }]]) };
+    const r = compareSemantics(side(fixture()), side(fixture()), listed);
+    expect(status(r, 'geometry').status).toBe('preserved');
+    expect(status(r, 'geometry').details[0]).toMatch(/^1 part simplified; largest shape change [\d.]+ mm \(limit 1\.00 mm\)$/);
+    expect(JSON.stringify(r)).not.toContain('not implemented');
+    const other = { ...NO_CHANGES, geometry: new Map([['999/0', { kind: 'compressed' as const, toleranceM: 0 }]]) };
+    expect(compareSemantics(side(fixture()), side(fixture()), other).allPreserved).toBe(true);
+  });
+  it('an added extension is accepted only when listed', () => {
+    const copy = patchGlb(fixture(), (j) => { j.extensionsUsed = [...((j.extensionsUsed as string[] | undefined) ?? []), 'EXT_texture_webp']; j.extensionsRequired = [...((j.extensionsRequired as string[] | undefined) ?? []), 'EXT_texture_webp']; });
+    expect(status(compareSemantics(side(fixture()), side(copy)), 'extensions').status).toBe('changed');
+    expect(status(compareSemantics(side(fixture()), side(copy), { ...NO_CHANGES, addedExtensions: ['EXT_texture_webp'] }), 'extensions').status).toBe('preserved');
+    expect(status(compareSemantics(side(fixture()), side(copy), { ...NO_CHANGES, addedExtensions: ['KHR_other'] }), 'extensions').status).toBe('changed');
   });
 });

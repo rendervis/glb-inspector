@@ -9,6 +9,7 @@ import { runHarness, sleep, diffFraction, countPixels } from './browserHarness.m
 import { buildGlbWithExternalReferences } from './glbBuilder.mjs';
 import { buildUnnamedMeshGlb, buildFlippedFaceGlb } from './fixtures.mjs';
 import { hardeningChecks } from './hardeningChecks.mjs';
+import { widthChecks } from './widthChecks.mjs';
 
 const mode = process.argv[2] === 'dev' ? 'dev' : 'preview';
 const noCsp = process.argv[3] === 'nocsp';
@@ -65,7 +66,7 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 12 * 60 * 1000, body: asy
       if (!window.__patched) { window.__patched = true;
         const create = URL.createObjectURL.bind(URL); URL.createObjectURL = (b) => { window.__blob = b; return create(b); };
         const click = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { window.__downloadName = this.download; return click.call(this); }; }`);
-    await click('#export-btn');
+    await click('[data-export="json"]'); // the menu items exist in the DOM even while the menu is closed
     await until(async () => (await evalJs('window.__blob !== null')), 'report blob', 8000);
     return { json: JSON.parse(await evalJs('window.__blob.text()')), name: await evalJs('window.__downloadName') };
   }
@@ -216,11 +217,14 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 12 * 60 * 1000, body: asy
   await click('[data-finding-id="uv-missing:mesh=0:prim=0:set=0"] [data-act="locate"]');
   const located = await settle('9-located-seat');
   check('Locate object: selects the affected part, highlights it and selects it in the hierarchy', /Seat/.test(await text('#selection-label')) && violet(located) > demoViolet + 1000 && (await evalJs(`document.querySelector('#object-tree [aria-selected="true"] .tree-label')?.textContent`)) === 'Seat', `violet=${violet(located)}`);
-  check('Texture-budget card offers "Resize options"; activating it focuses the Resize dropdown', await (async () => {
+  // With the Seat selected the Issues list shows only that object's issues; "Show all issues" brings the rest back.
+  await evalJs(`(() => { const t = document.querySelector('[data-act="toggle-issue-filter"]'); if (t && t.getAttribute('aria-pressed') !== 'true') t.click(); })()`);
+  await sleep(300);
+  check('Texture-budget card offers "Resize options"; activating it focuses the "Lowest allowed texture resolution" select', await (async () => {
     const has = await evalJs(`[...document.querySelectorAll('[data-finding-id="texture-budget:image=2"] [data-act="resize-options"]')].some((b) => /Resize options/.test(b.textContent))`);
     await click('[data-finding-id="texture-budget:image=2"] [data-act="resize-options"]');
     await sleep(300);
-    return has === true && (await evalJs(`document.activeElement && document.activeElement.id`)) === 'opt-resize';
+    return has === true && (await evalJs(`document.activeElement && document.activeElement.id`)) === 'opt-budget-floor';
   })());
   await click('[data-finding-id="texture-budget:image=2"] .chip[data-target^="material"]');
   const mat = await settle('10-material-selected');
@@ -248,6 +252,7 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 12 * 60 * 1000, body: asy
   await typeInto('#max-materials-input', '3'); await sleep(150);
   check('Material budget: 4 materials over a limit of 3 adds a warning', (await findingIds()).includes('material-budget'));
   await typeInto('#threshold-input', '0.005'); await sleep(150);
+  await evalJs(`(() => { const t = document.querySelector('[data-act="toggle-issue-filter"]'); if (t && t.getAttribute('aria-pressed') !== 'true') t.click(); })()`); await sleep(200);
   check('File-size budget applies to the stored size', (await findingIds()).includes('file-size'));
   await click('#budgets-close');
   await send('Page.reload');
@@ -357,11 +362,12 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 12 * 60 * 1000, body: asy
     const probe = document.createElement('div'); probe.style.cssText = 'position:absolute;visibility:hidden;height:var(--strip-max)'; strip.append(probe);
     const max = probe.getBoundingClientRect().height; probe.remove();
     return { sw: d.scrollWidth, cw: d.clientWidth, viewer: document.getElementById('viewer-pane').getBoundingClientRect().height, strip: strip.getBoundingClientRect().height, max, visible: !strip.hidden && getComputedStyle(strip).display !== 'none' }; })()`);
-  for (const [w, hgt, mobile] of [[1440, 900, false], [1024, 600, false], [390, 844, true]]) {
+  for (const [w, hgt, mobile] of [[1440, 900, false], [1025, 600, false], [1024, 600, false], [390, 844, true]]) {
     await sizeTo(w, hgt, mobile);
+    if (w <= 1024) { await click('#mtab-viewer'); await sleep(250); }
     const m = await stripMetrics();
     check(`Optimize strip ${w}x${hgt}: always visible and the page has no sideways scroll`, m.visible && m.sw <= m.cw, JSON.stringify(m));
-    if (w === 1024) check('Optimize strip 1024x600: the viewport keeps at least 240 px and the strip stays within --strip-max', m.viewer >= 240 && m.strip <= m.max + 1 && m.max > 0, JSON.stringify(m));
+    if (w === 1025) check('Optimize strip 1025x600: the viewport keeps at least 240 px and the strip stays within --strip-max', m.viewer >= 240 && m.strip <= m.max + 1 && m.max > 0, JSON.stringify(m));
     // Visual pass (a model is open here): dark header, card panels, amber primary button, header controls, focus ring.
     // A real key press first, so the browser is in keyboard modality and :focus-visible applies to the programmatic focus below.
     await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
@@ -391,25 +397,86 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 12 * 60 * 1000, body: asy
     check(`Visual ${w}x${hgt}: a focused control in the dark header shows an outline of at least 2px that contrasts with it`, v.focus.visible && v.focus.style !== 'none' && v.focus.width >= 2 && v.focus.contrast >= 3, JSON.stringify(v.focus));
     await evalJs(`document.activeElement?.blur()`);
   }
+  // ---- 7a. header menus: colours, placement inside the viewport, Escape and outside click, current sample ----
+  const pageContrast = `const parse = (c) => (c.match(/[\\d.]+/g) || []).map(Number);
+    const lin = (v) => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4); };
+    const lum = (c) => { const [r, g, b] = parse(c); return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b); };
+    const contrast = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+    const pair = (e) => { const s = getComputedStyle(e); const d = e.querySelector('span'); return { fg: s.color, bg: s.backgroundColor, ratio: contrast(s.color, s.backgroundColor), desc: d ? contrast(getComputedStyle(d).color, s.backgroundColor) : null }; };`;
+  const key = async (k, code, vk) => { await send('Input.dispatchKeyEvent', { type: 'keyDown', key: k, code, windowsVirtualKeyCode: vk }); await send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code, windowsVirtualKeyCode: vk }); };
+  const menuOpen = (id) => evalJs(`document.getElementById(${JSON.stringify(id)}).open`);
+  const openMenu = async (id) => { await evalJs(`(() => { const m = document.getElementById(${JSON.stringify(id)}); if (!m.open) m.querySelector('summary').click(); })()`); await sleep(200); };
+  const menuState = (id, itemSel) => evalJs(`(() => { ${pageContrast}
+    const m = document.getElementById(${JSON.stringify(id)}); const p = m.querySelector('.menu__panel'); const r = p.getBoundingClientRect();
+    const vw = document.documentElement.clientWidth, vh = window.innerHeight;
+    const items = [...p.querySelectorAll('.menu__item')].filter((e) => e.getClientRects().length);
+    const normal = items.find((e) => e !== document.activeElement && !e.matches('[aria-current="true"]'));
+    const cur = p.querySelector('[aria-current="true"]');
+    return { inside: r.left >= -0.5 && r.top >= -0.5 && r.right <= vw + 0.5 && r.bottom <= vh + 0.5, rect: [r.left, r.top, r.right, r.bottom].map(Math.round), vp: [vw, vh],
+      normal: normal ? pair(normal) : null, current: cur ? { ...pair(cur), mark: !!cur.querySelector('.menu__mark'), markRatio: cur.querySelector('.menu__mark') ? contrast(getComputedStyle(cur.querySelector('.menu__mark')).color, getComputedStyle(cur).backgroundColor) : null, sample: cur.dataset.sample } : null,
+      currentCount: p.querySelectorAll('[aria-current="true"]').length }; })()`);
+  const focusState = (id) => evalJs(`(() => { ${pageContrast}
+    const e = document.getElementById(${JSON.stringify(id)}).querySelector('.menu__item:not([aria-current="true"])'); e.focus();
+    return { visible: e.matches(':focus-visible'), ...pair(e) }; })()`);
+  const okPair = (p) => !!p && p.ratio >= 4.5 && (p.desc === null || p.desc >= 4.5);
+  for (const [w, hgt, mobile] of [[1440, 900, false], [1024, 600, false], [390, 844, true]]) {
+    await sizeTo(w, hgt, mobile);
+    const tag = `Menus ${w}x${hgt}`;
+    for (const id of ['samples-menu', 'export-menu']) {
+      const label = id === 'samples-menu' ? 'Samples' : 'Export';
+      await openMenu(id);
+      check(`${tag}: the ${label} menu opens`, await menuOpen(id) === true);
+      await key('Tab', 'Tab', 9); // keyboard modality, so :focus-visible applies to the programmatic focus below
+      const st = await menuState(id);
+      check(`${tag}: the ${label} panel lies fully inside the viewport`, st.inside, `${JSON.stringify(st.rect)} in ${JSON.stringify(st.vp)}`);
+      check(`${tag}: ${label} item text (and description) has at least 4.5:1 contrast in the normal state`, okPair(st.normal), JSON.stringify(st.normal));
+      const fo = await focusState(id);
+      check(`${tag}: ${label} item has at least 4.5:1 contrast in the keyboard-focus (:focus-visible) state`, fo.visible && okPair(fo), JSON.stringify(fo));
+      await key('Escape', 'Escape', 27);
+      await sleep(150);
+      check(`${tag}: Escape closes the ${label} menu and returns focus to its summary`, !(await menuOpen(id)) && (await evalJs(`document.activeElement === document.getElementById(${JSON.stringify(id)}).querySelector('summary')`)));
+      await openMenu(id);
+      await click('#viewer-pane'); // a click outside the menu (bubbles to the document)
+      await sleep(150);
+      check(`${tag}: an outside click closes the ${label} menu`, !(await menuOpen(id)));
+    }
+    // the current sample is marked after opening a sample, and the mark is readable
+    await click('[data-sample="side-table.glb"]');
+    await waitLoaded();
+    await openMenu('samples-menu');
+    const cs = await menuState('samples-menu');
+    check(`${tag}: the opened sample is the only item marked current (aria-current, check mark) with at least 4.5:1 contrast`, cs.currentCount === 1 && !!cs.current && cs.current.sample === 'side-table.glb' && cs.current.mark && cs.current.markRatio >= 4.5 && okPair(cs.current), JSON.stringify(cs.current));
+    check(`${tag}: the Samples panel stays inside the viewport with the current mark showing`, cs.inside, `${JSON.stringify(cs.rect)} in ${JSON.stringify(cs.vp)}`);
+    await shot(`menu-samples-${w}x${hgt}`);
+    await key('Escape', 'Escape', 27);
+    await sleep(150);
+    await openMenu('export-menu');
+    await shot(`menu-export-${w}x${hgt}`);
+    await key('Escape', 'Escape', 27);
+    await sleep(150);
+  }
+
   await sizeTo(1280, 800);
+  // "Resize options" (revealResize) opened Advanced earlier; the next checks are about the collapsed state, so collapse it first.
+  if ((await evalJs(`document.getElementById('opt-advanced').getAttribute('aria-expanded')`)) === 'true') { await click('#opt-advanced'); await sleep(300); }
   const stripNames = await evalJs(`(() => {
     const strip = document.getElementById('optimize-strip');
     const name = (e) => (e.getAttribute('aria-label') || e.labels?.[0]?.textContent || e.textContent || '').trim();
-    const selects = ['opt-resize'].map((id) => document.getElementById(id));
     const infos = [...strip.querySelectorAll('button.strip__info')];
     const adv = document.getElementById('opt-advanced');
-    return { selects: selects.map((s) => s ? name(s) : null), infos: infos.map((b) => ({ name: name(b), tip: document.getElementById(b.getAttribute('aria-describedby'))?.getAttribute('role') ?? null, tipText: (document.getElementById(b.getAttribute('aria-describedby'))?.textContent ?? '').trim().length > 0 })),
+    return { infos: infos.map((b) => ({ name: name(b), tip: document.getElementById(b.getAttribute('aria-describedby'))?.getAttribute('role') ?? null, tipText: (document.getElementById(b.getAttribute('aria-describedby'))?.textContent ?? '').trim().length > 0 })),
       adv: adv ? { name: name(adv), expanded: adv.getAttribute('aria-expanded'), controls: adv.getAttribute('aria-controls'), target: !!document.getElementById(adv.getAttribute('aria-controls')) } : null,
       actions: ['opt-preview', 'opt-download'].map((id) => { const b = document.getElementById(id); return b ? name(b) : null; }),
       unnamed: [...strip.querySelectorAll('button, input, select')].filter((e) => !e.hidden && !name(e)).map((e) => e.outerHTML.slice(0, 80)) };
   })()`);
-  check('Optimize strip accessibility: the texture-resolution select has a visible label name', stripNames.selects.every((n) => n && n.length > 0), JSON.stringify(stripNames.selects));
-  check('Optimize strip accessibility: each info button has a name and describes itself with a role=tooltip that has text', stripNames.infos.length >= 1 && stripNames.infos.every((i) => i.name && i.tip === 'tooltip' && i.tipText), JSON.stringify(stripNames.infos));
   check('Optimize strip accessibility: the Advanced disclosure is named, collapsed, and controls an existing region', !!stripNames.adv && !!stripNames.adv.name && stripNames.adv.expanded === 'false' && stripNames.adv.target, JSON.stringify(stripNames.adv));
   check('Optimize strip accessibility: Preview and Download have names; no strip control is unnamed', stripNames.actions.every((n) => n) && stripNames.unnamed.length === 0, JSON.stringify(stripNames));
   await click('#opt-advanced');
   await until(async () => (await evalJs(`document.getElementById('opt-advanced').getAttribute('aria-expanded')`)) === 'true', 'advanced expanded');
-  const advOpen = await evalJs(`(() => { const b = document.getElementById('opt-advanced'); const r = document.getElementById(b.getAttribute('aria-controls')); const unnamed = [...r.querySelectorAll('button, input, select')].filter((e) => !(e.getAttribute('aria-label') || e.labels?.[0]?.textContent || e.textContent || '').trim()).length; return { shown: !r.hidden, unnamed }; })()`);
+  const infoNames = await evalJs(`[...document.getElementById('optimize-strip').querySelectorAll('button.strip__info')].map((b) => ({ name: (b.getAttribute('aria-label') || b.textContent || '').trim(), tip: document.getElementById(b.getAttribute('aria-describedby'))?.getAttribute('role') ?? null, tipText: (document.getElementById(b.getAttribute('aria-describedby'))?.textContent ?? '').trim().length > 0 }))`);
+  check('Optimize strip accessibility: each info button (in Advanced) has a name and describes itself with a role=tooltip that has text', infoNames.length >= 1 && infoNames.every((i) => i.name && i.tip === 'tooltip' && i.tipText), JSON.stringify(infoNames));
+  const advOpen = await evalJs(`(() => { const b = document.getElementById('opt-advanced'); const r = document.getElementById(b.getAttribute('aria-controls')); const unnamed = [...r.querySelectorAll('button, input, select')].filter((e) => !(e.getAttribute('aria-label') || e.labels?.[0]?.textContent || e.textContent || '').trim()).length; const fl = document.getElementById('opt-budget-floor'); return { shown: !r.hidden, unnamed, floor: fl && r.contains(fl) ? (fl.getAttribute('aria-label') || fl.labels?.[0]?.textContent || '').trim() : null }; })()`);
+  check('Optimize strip accessibility: the texture-resolution select is in Advanced (not in the main column) and has a visible label name', typeof advOpen.floor === 'string' && advOpen.floor.length > 0, JSON.stringify(advOpen.floor));
   check('Optimize strip accessibility: expanding Advanced shows its region and every control in it is named', advOpen.shown && advOpen.unnamed === 0, JSON.stringify(advOpen));
   await click('#opt-advanced');
   await until(async () => (await evalJs(`document.getElementById('opt-advanced').getAttribute('aria-expanded')`)) === 'false', 'advanced collapsed');
@@ -417,6 +484,132 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 12 * 60 * 1000, body: asy
 
   // ---- 7. hardening milestone: layout, dimension lines, header art, resource safety ----
   await hardeningChecks({ ...ctx, click, text, count, attr, waitAttr, waitLoaded });
+  // ---- 7b2. widths 390, 768, 1024, 1280 and 1440: overflow, header, tabs, canvas, overlays, Edit tab, strip actions ----
+  await widthChecks({ ...ctx, click, waitLoaded });
+  // ---- 7c. consistent data: the shown version, preview numbers, Selected object next to Whole file, Apply/Discard ----
+  {
+    await sizeTo(1440, 900);
+    await send('Page.navigate', { url: `${BASE}/?debug=1` }); // the debug hooks (__optimizeDebug, __viewerDebug) exist only with ?debug=1
+    await until(async () => (await attr('state')) === 'idle', 'app boot (debug)');
+    await click('[data-sample="side-table-dense.glb"]');
+    await waitLoaded(60000);
+    await until(async () => !(await evalJs(`document.getElementById('opt-edit-detail').disabled`)), 'Edit detail enabled', 60000);
+    await click('#tab-issues');
+    await sleep(500);
+    const version = () => evalJs(`document.querySelector('.scope__version')?.textContent ?? ''`);
+    const fileNum = async (label) => { const t = await evalJs(`(() => { for (const d of document.querySelectorAll('[data-scope="file"] dl > div')) if (d.querySelector('dt').textContent === ${JSON.stringify(label)}) return d.querySelector('dd').textContent; return ''; })()`); const m = /^[\d,]+/.exec(t); return m ? Number(m[0].replace(/,/g, '')) : null; };
+    const objectTris = async () => { const t = await evalJs(`(() => { for (const d of document.querySelectorAll('[data-scope="object"] dl > div')) if (d.querySelector('dt').textContent === 'Triangles') return d.querySelector('dd').textContent; return ''; })()`); const m = /^[\d,]+/.exec(t); return m ? Number(m[0].replace(/,/g, '')) : null; };
+    const exportState = () => evalJs(`(() => { const b = document.getElementById('export-btn'); return { disabled: b.getAttribute('aria-disabled') === 'true', title: b.title, label: b.textContent.trim() }; })()`);
+    const refresh = () => evalJs(`window.__viewerDebug.lastRefreshMs()`);
+    const editPhase = () => evalJs(`window.__optimizeDebug.editPhase()`);
+    const optStatus = () => evalJs(`window.__optimizeDebug.state()`);
+    const setSlider = (p) => evalJs(`(() => { const s = document.getElementById('edit-ratio'); s.value = '${p}'; s.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    const selectByName = async (name) => { const i = await evalJs(`[...document.querySelectorAll('#object-tree [role=treeitem]')].findIndex((e) => (e.querySelector('.tree-label')?.textContent ?? '').includes(${JSON.stringify(name)}))`); if (i < 0) return false; await evalJs(`document.querySelectorAll('#object-tree [role=treeitem]')[${i}].click()`); await sleep(500); return true; };
+    const openEdit = async () => { await click('[data-mode="wireframe"]'); await sleep(300); await click('#opt-edit-detail'); await until(async () => (await editPhase()) === 'active', 'edit mode active', 30000); await sleep(500); };
+    const PREVIEW = 'Version: Work-in-progress preview (not verified)';
+
+    // Original
+    check('Consistent data: the Issues tab starts with "Version: Original file" and shows the Whole file section', (await version()) === 'Version: Original file' && (await count('[data-scope="file"]')) === 1 && (await count('[data-scope="object"]')) === 0, await version());
+    const origTri = await fileNum('Triangles');
+    check('Consistent data: the original file has a measured triangle count', Number.isInteger(origTri) && origTri > 1000, String(origTri));
+    check('Consistent data: with the original shown, Export is enabled', !(await exportState()).disabled);
+
+    // Edit: the slider makes the label and the whole-file numbers follow the preview
+    await openEdit();
+    await setSlider(60);
+    const reduced = async () => { const n = await fileNum('Triangles'); return n !== null && n < origTri; };
+    const stable = async (what) => { await until(async () => (await version()) === PREVIEW && (await reduced()), what, 30000); let a = await fileNum('Triangles'); for (let i = 0; i < 10; i++) { await sleep(700); const b = await fileNum('Triangles'); if (b === a) return b; a = b; } return a; };
+    const tri60 = await stable('preview label with reduced numbers');
+    check('Preview: the label reads "Work-in-progress preview (not verified)" and the Whole file numbers are the preview\u2019s (fewer than the original)', tri60 < origTri, `${tri60} vs ${origTri}`);
+    check('Preview: Whole file says "Issues are checked when the copy is created."', /Issues are checked when the copy is created\./.test(await text('[data-note="issues-unchecked"]')), await text('[data-scope="file"]'));
+    await setSlider(30);
+    await until(async () => { const n = await fileNum('Triangles'); return n !== null && n < tri60; }, 'preview numbers follow the slider', 30000);
+    const tri30 = await stable('stable preview at 30 %');
+    check('Preview: moving the slider further down lowers the Whole file triangles again', tri30 < tri60 && (await version()) === PREVIEW, `${tri30} < ${tri60}`);
+    const ex = await exportState();
+    check('Preview: Export is disabled and the reason is given', ex.disabled && /work-in-progress preview cannot be exported/i.test(ex.title), JSON.stringify(ex));
+    await sleep(500);
+    await shot('browser-wip-preview-label');
+
+    // Preview with a selection: Selected object sits next to Whole file
+    check('Preview: selecting an object in the tree works', await selectByName('CarvedPanel'));
+    const order = await evalJs(`(() => { const o = document.querySelector('[data-scope="object"]'), f = document.querySelector('[data-scope="file"]'); return o && f ? { before: !!(o.compareDocumentPosition(f) & Node.DOCUMENT_POSITION_FOLLOWING), name: o.querySelector('.scope__name')?.textContent } : null; })()`);
+    check('Preview + selection: the Selected object section comes right before Whole file and names the object (no borrowed numbers)', !!order && order.before && /CarvedPanel/.test(order.name) && (await objectTris()) === null && (await version()) === PREVIEW, JSON.stringify(order));
+    await until(async () => (await fileNum('Triangles')) !== null, 'preview numbers after selecting a part', 30000);
+    const triSel = await fileNum('Triangles');
+    check('Preview + selection: Whole file still shows the preview\u2019s numbers (the part is now the edit target, so they may differ), never the original\u2019s', triSel < origTri && (await version()) === PREVIEW && (await count('[data-note="issues-unchecked"]')) === 1, ` vs `);
+    await evalJs(`document.getElementById('clear-selection-btn')?.click()`);
+    await sleep(500);
+    check('Clearing the selection removes the Selected object section', (await count('[data-scope="object"]')) === 0 && (await count('[data-scope="file"]')) === 1);
+
+    // Whole-model preview, then another part is selected (after the drag, and during it): the geometry on screen is still the whole preview
+    {
+      const editWhole = async () => { const t = await evalJs(`document.getElementById('edit-readout')?.textContent ?? ''`); const m = /(?:Whole file|Triangles): [\d,]+ \u2192 ([\d,]+)/.exec(t); return m ? Number(m[1].replace(/,/g, '')) : null; };
+      const settled = async (what) => { await until(async () => (await version()) === PREVIEW && (await fileNum('Triangles')) !== null, what, 30000); let a = await fileNum('Triangles'); for (let i = 0; i < 12; i++) { await sleep(700); const b = await fileNum('Triangles'); if (b === a && !(await evalJs(`document.getElementById('edit-ratio')?.getAttribute('aria-busy') === 'true'`))) return b; a = b; } return a; };
+      await setSlider(40);
+      const tri40 = await stable('whole-model preview at 40 %');
+      check('Whole model at 40 %: the Whole file triangles are the preview\u2019s', tri40 < origTri && tri40 === (await editWhole()), `${tri40} vs Edit tab ${await editWhole()} vs orig ${origTri}`);
+      check('Whole model at 40 %: selecting another part works', await selectByName('LowerShelf'));
+      const afterSel = await settled('numbers after selecting LowerShelf');
+      check('Whole model 40 % \u2192 select LowerShelf: Whole file (inspector and Edit tab) still shows the preview\u2019s number, not the original\u2019s', afterSel === tri40 && (await editWhole()) === tri40 && afterSel < origTri, `inspector ${afterSel}, Edit tab ${await editWhole()}, expected ${tri40}, orig ${origTri}`);
+      await evalJs(`document.getElementById('clear-selection-btn')?.click()`);
+      await sleep(500);
+      await setSlider(45);
+      await stable('whole-model preview at 45 %');
+      await setSlider(40); // the drag is still being computed when the next part is selected
+      check('Whole model dragged to 40 %: selecting a part right away works', await selectByName('LowerShelf'));
+      const during = await settled('numbers after selecting during the drag');
+      check('Whole model 40 % (still computing) \u2192 select LowerShelf: Whole file (inspector and Edit tab) ends at the same preview number, not the original\u2019s', during === tri40 && (await editWhole()) === tri40, `inspector ${during}, Edit tab ${await editWhole()}, expected ${tri40}, orig ${origTri}`);
+      await sleep(300);
+      await shot('browser-whole-preview-then-part');
+      await evalJs(`document.getElementById('clear-selection-btn')?.click()`);
+      await sleep(500);
+    }
+
+    // Discard: back to the original
+    await click('#edit-discard');
+    await until(async () => (await editPhase()) === 'off', 'edit mode closed', 15000);
+    await until(async () => (await version()) === 'Version: Original file', 'label back to Original', 10000);
+    check('Discard: the label is "Original file" again and the Whole file numbers are the original\u2019s', (await fileNum('Triangles')) === origTri && (await count('[data-note="issues-unchecked"]')) === 0, `${await fileNum('Triangles')} vs ${origTri}`);
+    check('Discard: Export is enabled again', !(await exportState()).disabled, JSON.stringify(await exportState()));
+
+    // Original with a selection: the object's numbers are next to the file's, and cannot exceed them
+    check('Original: selecting an object in the tree works', await selectByName('CarvedPanel'));
+    const oTri = await objectTris();
+    const objSec = await evalJs(`(() => { const o = document.querySelector('[data-scope="object"]'), f = document.querySelector('[data-scope="file"]'); return o && f ? { before: !!(o.compareDocumentPosition(f) & Node.DOCUMENT_POSITION_FOLLOWING), text: o.innerText, toggle: !!o.querySelector('[data-act="toggle-issue-filter"]') } : null; })()`);
+    check('Original + selection: the Selected object section (name, triangles, materials, textures, issues) comes before Whole file', !!objSec && objSec.before && /CarvedPanel/.test(objSec.text) && /Materials/.test(objSec.text) && /Textures/.test(objSec.text) && /Issues/.test(objSec.text) && objSec.toggle, JSON.stringify(objSec));
+    check('Original + selection: the object\u2019s triangles are at most the file\u2019s triangles', Number.isInteger(oTri) && oTri > 0 && oTri <= origTri, `${oTri} vs ${origTri}`);
+    check('Original + selection: Whole file does not change with the selection', (await fileNum('Triangles')) === origTri);
+    await sleep(500);
+    await shot('browser-issues-selected-object');
+    await evalJs(`document.getElementById('clear-selection-btn')?.click()`);
+    await sleep(500);
+    check('Clearing the selection again removes the Selected object section', (await count('[data-scope="object"]')) === 0);
+
+    // Apply: the verified copy and its numbers
+    await openEdit();
+    await setSlider(30);
+    const triBeforeApply = await stable('preview numbers at 30 % again');
+    await click('#edit-apply');
+    await sleep(300);
+    await until(async () => (await optStatus()) === 'done', 'verified copy created', 120000);
+    await until(async () => (await version()) === 'Version: Verified copy', 'label Verified copy', 15000);
+    const copyTri = await fileNum('Triangles');
+    check('Apply: the label reads "Verified copy" and the Whole file numbers are the copy\u2019s (fewer than the original, equal to the last preview)', copyTri < origTri && copyTri === triBeforeApply && (await count('[data-note="issues-unchecked"]')) === 0, `${copyTri} vs orig ${origTri}, preview ${triBeforeApply}`);
+    check('Apply: Export is enabled with the copy shown', !(await exportState()).disabled, JSON.stringify(await exportState()));
+
+    // Timing of a version switch on the large sample
+    const times = [];
+    for (const v of ['original', 'optimized', 'original', 'optimized', 'original', 'optimized']) {
+      await click(`#opt-variant-${v}`);
+      await sleep(900);
+      times.push(Math.round(await refresh()));
+      const want = v === 'original' ? 'Version: Original file' : 'Version: Verified copy';
+      if ((await version()) !== want) times.push(-1);
+    }
+    console.log(`Version switch refresh times (ms): ${times.join(', ')}`);
+    check('Switching Original \u2194 Verified copy refreshes the inspector in under 1000 ms and the label follows each time', times.every((t) => t >= 0 && t < 1000), times.join(', '));
+  }
   // ---- 8. whole-session checks ----
   check('No unexpected console errors, exceptions or CSP violations during the whole run', unexpected.length === 0, unexpected.join(' | '));
   const foreign = requests.filter((u) => !u.endsWith('/control') && !u.startsWith(BASE) && !u.startsWith('data:') && !u.startsWith('blob:') && !u.startsWith('about:') && !u.startsWith('ws://127.0.0.1'));

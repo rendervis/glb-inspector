@@ -42,7 +42,7 @@ export function scanGlb(input: Uint8Array): ScanResult {
   if (Array.isArray(images)) images.forEach((raw, i) => {
     if (!isRecord(raw)) return;
     const mime = raw.mimeType;
-    if (typeof mime === 'string' && !SUPPORTED_IMAGE_MIME_TYPES.includes(mime)) items.push({ kind: 'image-mime', name: mime, where: `/images/${i}/mimeType`, reason: 'Only PNG and JPEG images can be preserved.' });
+    if (typeof mime === 'string' && !SUPPORTED_IMAGE_MIME_TYPES.includes(mime)) items.push({ kind: 'image-mime', name: mime, where: `/images/${i}/mimeType`, reason: 'Only PNG, JPEG and WebP images can be preserved.' });
     if (typeof raw.uri === 'string' && !raw.uri.startsWith('data:')) items.push({ kind: 'external-uri', name: raw.uri, where: `/images/${i}/uri`, reason: 'Images must be embedded in the file; a separate file would not be included in the copy.' });
   });
   const buffers = json.buffers;

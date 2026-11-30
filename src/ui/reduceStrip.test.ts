@@ -7,9 +7,9 @@ import type { SemanticReport } from '../optimize/semantics';
 import type { BudgetOutcome } from '../optimize/session';
 import { renderOptimizeStrip } from './optimizeStrip';
 import { deriveStripModel, type StripState } from './optimizeStripModel';
-import { done, stripState, verification } from './stripTestKit';
+import { done, stripState, verification, KEY } from './stripTestKit';
 
-const cb = () => ({ onResize: vi.fn(), onPreview: vi.fn(), onCancel: vi.fn(), onDownload: vi.fn(), onVariant: vi.fn(), onAdvancedToggle: vi.fn(), onOptions: vi.fn(), onMax: vi.fn(), onDiscard: vi.fn(), onBudgetToggle: vi.fn(), onBudgetMax: vi.fn(), onBudgetFloor: vi.fn() });
+const cb = () => ({ onPreview: vi.fn(), onCancel: vi.fn(), onDownload: vi.fn(), onVariant: vi.fn(), onAdvancedToggle: vi.fn(), onOptions: vi.fn(), onMax: vi.fn(), onDiscard: vi.fn(), onBudgetFloor: vi.fn() });
 const mount = (over: Partial<StripState>, callbacks = cb()) => { const root = document.createElement('div'); document.body.append(root); renderOptimizeStrip(root, deriveStripModel(stripState(over)), callbacks); return { root, callbacks }; };
 const allChecks = (status: 'preserved' | 'changed' = 'preserved'): SemanticReport => ({ checks: ['hierarchy', 'parts', 'scenes', 'transforms', 'material-identity', 'materials', 'variants', 'geometry', 'attributes'].map((id) => ({ id, title: id, status: id === 'materials' ? status : 'preserved', details: status === 'changed' && id === 'materials' ? ['x'] : [] })), removed: { materials: 1, meshes: 0, textures: 0, images: 0, accessors: 0 }, allPreserved: status === 'preserved' });
 function verifiedCopy(original: number, optimized: number, opts: { options?: StripOptions; budget?: BudgetOutcome; semantics?: SemanticReport } = {}): Partial<StripState> {
@@ -18,7 +18,7 @@ function verifiedCopy(original: number, optimized: number, opts: { options?: Str
   const st = done(s);
   if (st.status === 'done') { st.result.output = new Uint8Array(optimized); if (opts.budget) st.result.budget = opts.budget; }
   const options = opts.options ?? DEFAULT_STRIP_OPTIONS;
-  return { state: st, copyKey: optionsKey(options), options, variant: 'optimized', originalHasVariants: true };
+  return { state: st, copyKey: optionsKey(options, KEY), options, variant: 'optimized', originalHasVariants: true };
 }
 
 describe('the measured result dominates after a run', () => {
@@ -56,6 +56,13 @@ describe('the measured result dominates after a run', () => {
     expect(model.status.tone).toBe('');
     expect(deriveStripModel(stripState(verifiedCopy(1000, 900))).status.text).toBe('Copy ready \u2014 previewing optimized model');
   });
+  it('D1: a verified copy that only moves the model says so plainly, and Download is enabled', () => {
+    const s = verifiedCopy(1000, 1010);
+    if (s.state?.status === 'done') s.state.result.report = { applied: [], resizedImages: [], placement: { factor: 1, offset: [0, -0.5, 0] } } as never;
+    const model = deriveStripModel(stripState(s));
+    expect(model.status.text).toBe('The copy is not smaller (1000 B \u2192 1010 B) because it only changes position; it was verified and can be downloaded.');
+    expect(model.actions.download.enabled).toBe(true);
+  });
   it('before any run: the size breakdown, ghost data and a labelled estimate, and "Create optimized copy" is the amber action', () => {
     const { root } = mount({ breakdown: { totalBytes: 850_000, imageBytes: 825_000, otherBytes: 25_000, imageCount: 3, sharedImages: 0, repeatedInJson: 0, complete: true, notes: [] }, ghost: '1 unused material: data nothing in the file refers to.' });
     expect([...root.querySelectorAll('#opt-breakdown dt')].map((d) => d.firstChild!.textContent)).toEqual(['File size', 'Embedded images', 'Other model data']);
@@ -70,32 +77,27 @@ describe('the measured result dominates after a run', () => {
   });
 });
 
-describe('fit to a file-size budget', () => {
-  const on: StripOptions = { ...DEFAULT_STRIP_OPTIONS, budget: { enabled: true, maxBytes: null, floor: 1024 } };
-  it('the checkbox shows Maximum file size and Lowest allowed texture resolution, with the loss-of-detail note', () => {
-    const { root, callbacks } = mount({});
-    const box = root.querySelector<HTMLInputElement>('#opt-budget')!;
-    expect(box.checked).toBe(false);
-    box.checked = true;
-    box.dispatchEvent(new Event('change'));
-    expect(callbacks.onBudgetToggle).toHaveBeenCalledWith(true);
-    const r2 = mount({ options: on, budgetRaw: '' }).root;
-    expect(r2.querySelector('label[for="opt-budget-max"]')!.textContent).toBe('Maximum file size (MiB)');
-    expect(r2.querySelector('label[for="opt-budget-floor"]')!.textContent).toBe('Lowest allowed texture resolution');
-    expect(r2.querySelector('#opt-budget-note')!.textContent).toMatch(/loses detail/);
-    expect(r2.querySelector('#opt-resize')).toBeNull(); // the budget decides the resolution
-    expect(r2.querySelector<HTMLButtonElement>('#opt-preview')!.disabled).toBe(true); // no size yet
+describe('the strip follows Budgets', () => {
+  it('has no budget checkbox and no maximum-size field; it shows the lowest allowed resolution with the loss-of-detail note', () => {
+    const { root, callbacks } = mount({ advancedOpen: true });
+    expect(root.querySelector('#opt-budget')).toBeNull();
+    expect(root.querySelector('#opt-budget-max')).toBeNull();
+    expect(root.querySelector('#opt-resize')).toBeNull();
+    expect(root.querySelector('label[for="opt-budget-floor"]')!.textContent).toBe('Lowest allowed texture resolution');
+    expect(root.querySelector('#opt-budget-note')!.textContent).toMatch(/loses detail/);
+    const floor = root.querySelector<HTMLSelectElement>('#opt-budget-floor')!;
+    expect(floor.value).toBe('1024');
+    floor.value = '512';
+    floor.dispatchEvent(new Event('change'));
+    expect(callbacks.onBudgetFloor).toHaveBeenCalledWith(512);
   });
-  it('an invalid size is shown and blocks Create; a valid one enables it', () => {
-    const bad = mount({ options: on, budgetRaw: 'abc', budgetError: 'Enter a number of MiB, for example 0.5 or 12.' }).root;
-    expect(bad.querySelector('#opt-budget-max')!.getAttribute('aria-invalid')).toBe('true');
-    expect(bad.querySelector('#opt-budget-error')!.textContent).toMatch(/number of MiB/);
-    expect(bad.querySelector<HTMLButtonElement>('#opt-preview')!.disabled).toBe(true);
-    const good = mount({ options: { ...on, budget: { enabled: true, maxBytes: 500_000, floor: 1024 } }, budgetRaw: '0.5' }).root;
-    expect(good.querySelector<HTMLButtonElement>('#opt-preview')!.disabled).toBe(false);
-  });
-  it('a met target and a missed target are both stated, with the attempts in "What was done"', () => {
-    const opts: StripOptions = { ...on, budget: { enabled: true, maxBytes: 500_000, floor: 512 } };
+  it('Create is enabled when the planner has an attempt, and disabled with the planner reason when it has none', () => {
+    expect(mount({}).root.querySelector<HTMLButtonElement>('#opt-preview')!.disabled).toBe(false);
+    const none = mount({ options: { ...DEFAULT_STRIP_OPTIONS, dedup: false, prune: false, encode: false, floor: 'keep' } }).root;
+    expect(none.querySelector<HTMLButtonElement>('#opt-preview')!.disabled).toBe(true);
+    expect(none.querySelector('#opt-preview-why')!.textContent).toMatch(/resizing is not allowed/);
+  });  it('a met target and a missed target are both stated, with the attempts in "What was done"', () => {
+    const opts: StripOptions = { ...DEFAULT_STRIP_OPTIONS, floor: 512 };
     const att = (i: number, side: number | null, size: number, met: boolean) => ({ index: i, label: side ? `Cleanup + textures at most ${side} px` : 'Cleanup only (texture resolution kept)', maxSide: side, outcome: 'verified' as const, outputBytes: size, metTarget: met, smallerThanOriginal: true, resizedImages: side ? 1 : 0, reason: null });
     const met = mount(verifiedCopy(850_000, 400_000, { options: opts, budget: { targetBytes: 500_000, originalBytes: 850_000, met: true, chosen: 1, attempts: [att(0, null, 800_000, false), att(1, 1024, 400_000, true)] } })).root;
     expect(met.querySelector('#opt-target')!.textContent).toBe('Target 488.3 KiB met');
@@ -106,7 +108,7 @@ describe('fit to a file-size budget', () => {
   });
   it('when no copy was smaller, the original is kept as the best version and nothing can be downloaded', () => {
     const budget: BudgetOutcome = { targetBytes: 100_000, originalBytes: 850_000, met: false, chosen: null, attempts: [{ index: 0, label: 'Cleanup only (texture resolution kept)', maxSide: null, outcome: 'verified', outputBytes: 851_000, metTarget: false, smallerThanOriginal: false, resizedImages: 0, reason: null }] };
-    const { root } = mount({ options: { ...on, budget: { enabled: true, maxBytes: 100_000, floor: 'keep' } }, state: { status: 'unchanged', images: [], kept: null, reasons: ['No verified copy was smaller than the original, so the original is kept as the best version.'], budget } });
+    const { root } = mount({ options: { ...DEFAULT_STRIP_OPTIONS, floor: 'keep' }, state: { status: 'unchanged', images: [], kept: null, reasons: ['No verified copy was smaller than the original, so the original is kept as the best version.'], budget } });
     expect(root.querySelector('#opt-result')!.textContent).toMatch(/original kept/);
     expect(root.querySelector('#opt-target')!.textContent).toMatch(/the original is the best version/);
     expect(root.querySelector<HTMLButtonElement>('#opt-download')!.disabled).toBe(true);

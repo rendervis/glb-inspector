@@ -9,6 +9,10 @@ import { checkFileSize, formatBytes } from './sizeCheck';
 import { imageTarget, fileTarget, materialTarget, textureTarget } from './analysis/targets';
 import { formatViolation, rejectionReason } from './safety/violation';
 import type { SourceModel } from './analysis/source';
+import { parseGlbContainer } from './glb';
+import { evaluateProfile, type RuleResult, type Verdict } from './profiles/evaluate';
+import { factsOf, type Facts } from './profiles/facts';
+import type { Profile, Rule } from './profiles/types';
 import type { CheckResult, CheckStatus, Coverage, Finding, Measurements, Metrics, Outcome, Severity, ValidatorSummary } from './analysis/types';
 
 export type AnalysisState =
@@ -44,6 +48,8 @@ export interface Inspection {
   validator: ValidatorSummary | null;
   limitations: string[];
   analysis: 'pending' | 'complete' | 'cancelled' | 'failed' | 'timed-out';
+  /** The active destination's verdict; present only when a non-Custom destination was given and the analysis is done. */
+  verdict?: Verdict;
 }
 
 /** Checks listed so coverage is explicit. They are not implemented, so they are never "passed". */
@@ -71,6 +77,8 @@ interface Context {
   analysis: AnalysisState;
   budgets: Budgets;
   source: SourceModel | null;
+  /** The active destination. Custom is not passed: its budget checks already exist above. */
+  destination?: { profile: Profile; label: string };
 }
 
 class Builder {
@@ -163,6 +171,19 @@ export function buildInspection(ctx: Context): Inspection | null {
         evidence: { bytes: state.fileSize, limitMiB: budgets.fileSizeMiB, limitBytes: Math.round(budgets.fileSizeMiB * 1_048_576) },
         targets: [fileTarget()], action: 'Reduce texture resolution, remove unused data or simplify geometry in the modelling tool, then re-export.',
       })] : [],
+    });
+  }
+
+  // Present only for a file whose geometry was decoded to be inspected (the other checks then ran on the decoded copy).
+  if (state.status === 'ready' && state.compression) {
+    const codec = state.compression === 'both' ? 'Draco and Meshopt' : state.compression === 'draco' ? 'Draco' : 'Meshopt';
+    b.add('geometry-compression', 'Geometry compression', 'File', {
+      findings: [finding({
+        id: 'geometry-compression', checkId: 'geometry-compression', severity: 'info', title: 'Geometry is stored compressed',
+        summary: `Geometry is stored compressed (${codec}); it was decoded here for inspection.`,
+        evidence: { codec: state.compression, fileBytes: state.fileSize, decodedBytes: state.buffer.byteLength },
+        targets: [fileTarget()], action: 'No action needed. The file itself was not changed.',
+      })],
     });
   }
 
@@ -275,6 +296,8 @@ export function buildInspection(ctx: Context): Inspection | null {
   b.add('texel-density', 'Texel density', 'Textures & UVs', fromAnalysis(ctx, hasData, (m) => m.outcomes['texel-density']));
   for (const n of NOT_IMPLEMENTED) b.add(n.id, n.title, n.group, { status: 'not-checked', reason: n.reason });
 
+  let verdict: Verdict | undefined;
+  if (ctx.destination && ctx.destination.profile.id !== 'custom' && hasData) verdict = addDestinationChecks(b, ctx, ctx.destination, measurements);
   const all = b.checks.flatMap((c) => c.findings);
   const count = (s: Severity) => all.filter((f) => f.severity === s).length;
   const summary: Summary = {
@@ -288,7 +311,66 @@ export function buildInspection(ctx: Context): Inspection | null {
   const limitations = measurements?.limitations ?? [];
   return {
     fileName: state.fileName, fileSize: state.fileSize, checks: b.checks, summary, metrics,
-    validator: measurements?.validator ?? null, limitations,
+    validator: measurements?.validator ?? null, limitations, ...(verdict ? { verdict } : {}),
     analysis: ctx.analysis.status === 'done' ? 'complete' : ctx.analysis.status === 'cancelled' ? 'cancelled' : ctx.analysis.status === 'timed-out' ? 'timed-out' : ctx.analysis.status === 'failed' ? 'failed' : 'pending',
   };
+}
+const used = (facts: Facts) => facts.materials.filter((m) => m.used !== false);
+/** The objects a failed destination rule is about. File-level rules, and any rule whose offenders cannot be named, keep the file target. */
+export function destinationTargets(r: RuleResult, rule: Rule | undefined, facts: Facts, ctx: Pick<Context, 'source' | 'budgets'>): Finding['targets'] {
+  const model = ctx.source;
+  if (!model || !rule) return [fileTarget()];
+  const imagesOut = (images: number[]): Finding['targets'] => images.flatMap((image) => !model.images[image] ? [] : [imageTarget(model, image), ...model.textures.filter((x) => x.images.includes(image)).map((x) => textureTarget(model, x.index))]);
+  const materialsOut = (list: { index: number }[]): Finding['targets'] => list.filter((m) => model.materials[m.index]).slice(0, 8).map((m) => materialTarget(model, m.index));
+  const live = (n: number) => (rule.source !== 'tool-recommendation' && typeof rule.limit === 'number' ? rule.limit : n);
+  let out: Finding['targets'] = [];
+  switch (r.ruleId) {
+    case 'texture-max-side': { const max = live(ctx.budgets.maxTextureDimension); out = imagesOut(facts.textures.filter((t) => t.width !== null && t.height !== null && Math.max(t.width, t.height) > max).map((t) => t.image)); break; }
+    case 'texture-min-side': { const min = typeof rule.limit === 'number' ? rule.limit : 0; out = imagesOut(facts.textures.filter((t) => t.smallestSide !== null && t.smallestSide < min).map((t) => t.image)); break; }
+    case 'texture-square-pot': out = imagesOut(facts.textures.filter((t) => t.square !== null && t.powerOfTwo !== null && !(t.square && t.powerOfTwo)).map((t) => t.image)); break;
+    case 'texture-format': { const allowed = Array.isArray(rule.limit) ? (rule.limit as readonly string[]) : ['image/png', 'image/jpeg']; out = imagesOut(facts.textures.filter((t) => t.dataUri || (t.mimeType !== null && !allowed.includes(t.mimeType))).map((t) => t.image)); break; }
+    case 'required-pbr-maps': out = materialsOut(used(facts).filter((m) => !m.hasBaseColorTexture || !m.hasMetallicRoughnessTexture)); break;
+    case 'no-double-sided': out = materialsOut(used(facts).filter((m) => m.doubleSided)); break;
+    case 'orm-packed': out = materialsOut(used(facts).filter((m) => m.occlusionImage != null && m.metallicRoughnessImage != null && m.occlusionImage !== m.metallicRoughnessImage)); break;
+    default: break;
+  }
+  return out.length > 0 ? out : [fileTarget()];
+}
+const PLACEMENT_RULES: ReadonlySet<string> = new Set(['resting-on-floor', 'origin-at-base', 'real-world-scale']);
+function destinationFinding(r: RuleResult, id: string, group: string, target: Finding['targets']): Finding {
+  const src = r.source === 'tool-recommendation' ? 'tool recommendation' : r.source.url;
+  return finding({
+    id, checkId: id, severity: r.kind === 'required' ? 'warning' : 'review', title: r.label,
+    summary: `${r.value ?? 'no value'}${r.limit ? ` (limit ${r.limit})` : ''}${r.reason ? `. ${r.reason}` : ''}`,
+    evidence: { value: r.value, limit: r.limit, kind: r.kind, source: src, group },
+    targets: target,
+    action: PLACEMENT_RULES.has(r.ruleId) ? (r.ruleId === 'real-world-scale' ? 'Use Fix units in Reduce file size \u2192 Advanced.' : 'Use Set pivot \u2192 Floor in the editor (Edit), then Create.') : `Change the model so that "${r.label}" is met${r.limit ? ` (${r.limit})` : ''}, then re-export it.`,
+  });
+}
+
+/** One check per rule of the destination's profile. Returns the verdict once the analysis is done. */
+function addDestinationChecks(b: Builder, ctx: Context, destination: { profile: Profile; label: string }, measurements: Measurements | null): Verdict | undefined {
+  const group = `Destination: ${destination.label}`;
+  const { profile } = destination;
+  const idOf = (ruleId: string) => `destination:${ruleId}`;
+  const notRun = (reason: string, status: CheckStatus) => { for (const rule of profile.rules) b.add(idOf(rule.id), rule.label, group, { status, reason }); };
+  const state = ctx.state;
+  if (ctx.analysis.status === 'idle' || ctx.analysis.status === 'running') { notRun('Waiting for the analysis to finish.', 'pending'); return undefined; }
+  if (ctx.analysis.status !== 'done' || !measurements) { notRun('The analysis did not finish, so the rules could not be checked.', 'not-checked'); return undefined; }
+  const buffer = 'buffer' in state ? state.buffer : null;
+  const parsed = buffer ? parseGlbContainer(buffer) : null;
+  if (!buffer || !parsed || !parsed.ok) { notRun('The file is not a readable GLB container.', 'not-checked'); return undefined; }
+  const metrics = measurements.metrics ?? null;
+  // A decoded file: the extension rules judge the extensions of the file as opened.
+  const openedBytes = 'originalBuffer' in state ? state.originalBuffer : undefined;
+  const opened = openedBytes ? parseGlbContainer(openedBytes) : null;
+  const facts = factsOf(parsed.container.json, metrics, opened && opened.ok ? opened.container.json : null);
+  const verdict = evaluateProfile(profile, { facts, metrics, validator: measurements.validator ?? null, fileBytes: ('fileSize' in state ? state.fileSize : null) ?? buffer.byteLength, isGlb: true, budgets: ctx.budgets });
+  for (const r of verdict.results) {
+    const id = idOf(r.ruleId);
+    if (r.status === 'fail') b.add(id, r.label, group, { findings: [destinationFinding(r, id, group, destinationTargets(r, profile.rules.find((x) => x.id === r.ruleId), facts, ctx))] });
+    else if (r.status === 'unknown') b.add(id, r.label, group, { status: 'not-checked', reason: r.reason ?? 'This rule could not be checked.' });
+    else b.add(id, r.label, group, { findings: [] });
+  }
+  return verdict;
 }

@@ -47,6 +47,8 @@ export async function runHarness({ mode, noCsp, root, globalTimeoutMs = 5 * 60 *
   const watchdog = setTimeout(() => finish(3, `TIMED OUT after ${globalTimeoutMs / 1000}s (${results.filter((r) => r.pass).length}/${results.length} checks passed so far)`), globalTimeoutMs);
 
   let startupFailure = null;
+  let pageCrashed = false;
+  let detachedReason = null;
   async function until(fn, label, timeout = 20000) {
     const start = Date.now();
     for (;;) {
@@ -98,7 +100,12 @@ export async function runHarness({ mode, noCsp, root, globalTimeoutMs = 5 * 60 *
     ws.onmessage = (e) => {
       const m = JSON.parse(e.data);
       if (m.id && pending.has(m.id)) { const p = pending.get(m.id); pending.delete(m.id); clearTimeout(p.timer); m.error ? p.rej(new Error(`${p.method}: ${m.error.message}`)) : p.res(m.result); }
-      else listeners.forEach((l) => l(m));
+      else {
+        // A renderer crash arrives as an event on the page session; remember it so the failure says what happened.
+        if (m.method === 'Inspector.targetCrashed') pageCrashed = true;
+        if (m.method === 'Inspector.detached') detachedReason = m.params?.reason ?? 'unknown';
+        listeners.forEach((l) => l(m));
+      }
     };
     ws.onclose = () => { for (const [, p] of pending) { clearTimeout(p.timer); p.rej(new Error(`DevTools connection closed during ${p.method}`)); } pending.clear(); };
     const send = (method, params = {}, timeoutMs = 20000) => new Promise((ok, fail) => {
@@ -132,7 +139,7 @@ export async function runHarness({ mode, noCsp, root, globalTimeoutMs = 5 * 60 *
       try { return await fn(); } finally { await sleep(600); expectation = null; }
     };
 
-    for (const d of ['Page', 'Runtime', 'Network', 'DOM', 'Log']) await send(`${d}.enable`);
+    for (const d of ['Page', 'Runtime', 'Network', 'DOM', 'Log', 'Inspector']) await send(`${d}.enable`);
     if (noCsp) await send('Page.setBypassCSP', { enabled: true });
     await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
 
@@ -161,7 +168,10 @@ export async function runHarness({ mode, noCsp, root, globalTimeoutMs = 5 * 60 *
     await body(ctx);
   } catch (error) {
     const code = error instanceof Abort ? error.code : 1;
-    check('Verification run completed', false, error instanceof Abort ? error.message : (error.stack ?? String(error)));
+    // A closed DevTools connection is only a symptom: say whether the tab crashed or a child process exited, and why.
+    if (!(error instanceof Abort)) await sleep(500);
+    const cause = [pageCrashed ? 'The page (renderer) crashed (Inspector.targetCrashed).' : '', detachedReason ? `DevTools detached: ${detachedReason}.` : '', startupFailure ?? ''].filter(Boolean).join(' ');
+    check('Verification run completed', false, (error instanceof Abort ? error.message : (error.stack ?? String(error))) + (cause && !(error instanceof Abort) ? `\nCause: ${cause}` : ''));
     clearTimeout(watchdog);
     const failed = results.filter((r) => !r.pass).length;
     return finish(code, code === 2 ? `ABORTED (${error.message})` : `FAILED (${failed} of ${results.length} checks failed; run stopped early)`);

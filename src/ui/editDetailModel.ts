@@ -120,6 +120,8 @@ export interface UvEditState {
   error: string | null;
   /** The Auto-match result shown in the panel. Preview state only, never a version (Requirement 14.5). */
   match: UvMatchState | null;
+  /** The whole model is the target: the manual controls are off (they work per part), Auto-match works on every tiled part. */
+  wholeModel?: boolean;
 }
 
 /** Result of Auto-match texture scale over the tiled parts that share a texture (Requirements 14.2, 14.3, 14.8). */

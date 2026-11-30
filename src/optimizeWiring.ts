@@ -302,7 +302,7 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
       applied: () => new Map(),
     },
     // Auto-match runs on the Shown_Source facts (the version the editor started from) and only returns numbers; nothing is saved before Apply.
-    uvAutoMatch: (mesh) => {
+    uvAutoMatch: (mesh: number | null) => {
       const ctx = uvContext();
       const p = prepare();
       if (!ctx || !p) return null;

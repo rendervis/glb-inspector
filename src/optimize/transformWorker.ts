@@ -19,8 +19,15 @@ const codecs = {
 const scope = self as unknown as WorkerScope;
 const reply = (message: TransformReply, transfer?: Transferable[]) => scope.postMessage(message, transfer);
 
-scope.onmessage = async (event) => {
-  const m = event.data;
+/** Every failure inside the worker comes back as a value with its real reason; nothing is left as an unhandled rejection. */
+scope.onmessage = async (event: MessageEvent<TransformRequest>) => {
+  try { await handle(event.data); } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const stale = /dynamically imported module|Importing a module script failed|error loading dynamically imported module/i.test(message);
+    reply({ type: 'failed', error: { kind: 'transform-failed', message: stale ? `Part of the optimizer could not be loaded from the server (${message}). If the app was updated while this page was open, reload the page and try again.` : `The optimizer stopped: ${message}` } });
+  }
+};
+async function handle(m: TransformRequest): Promise<void> {
   if (m.type === 'scan') {
     const scan = scanGlb(new Uint8Array(m.bytes));
     reply(scan.ok ? { type: 'scan-ok' } : { type: 'scan-refused', error: scan.error });
@@ -34,4 +41,4 @@ scope.onmessage = async (event) => {
   if (!result.ok) { reply({ type: 'failed', error: result.error }); return; }
   const out = result.output.slice().buffer;
   reply({ type: 'transformed', bytes: out, report: result.report }, [out]);
-};
+}

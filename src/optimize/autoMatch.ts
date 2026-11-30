@@ -1,9 +1,10 @@
-// Auto-match texture scale (Requirement 14) over every tiled part of the model: each texture group has ONE reference density (the median of all
-// its non-skipped members, else the default), and every member gets the per-axis scale that reaches it on both axes. Pure: reads the Shown_Source facts only, changes nothing.
+// Auto-match texture scale (Requirement 14). The selection is the scope: with a part selected only that part changes, matched to the median
+// texel density of the other tiled parts; with nothing selected every tiled part gets the median of all of them. Each changed part gets the
+// per-axis scale that reaches the reference on both axes. Baked/atlas parts are never changed. Pure: reads the Shown_Source facts only.
 import type { Buffers } from '../analysis/accessors';
 import type { SourceModel } from '../analysis/source';
 import type { AutoMatchResult } from '../ui/editDetailModel';
-import { groupTargetDensity, scaleForTargetDensity } from './texelMatch';
+import { DEFAULT_TARGET_DENSITY_PX_M, scaleForTargetDensity } from './texelMatch';
 import { autoMatchSkip, measureUvTarget, UV_SKIP_NO_BASE_TEXTURE, type UvTargetFacts } from './uvFacts';
 
 const BASE_COLOR = 'pbrMetallicRoughness.baseColorTexture';
@@ -35,8 +36,8 @@ interface Part { mesh: number; name: string; key: string; facts: UvTargetFacts; 
 export function computeAutoMatch(input: {
   model: SourceModel;
   buffers: Buffers;
-  /** The part the user is editing: it picks the reference shown in the panel, and Edit anyway applies to it only. */
-  mesh: number;
+  /** The selected part (only it is changed, matched to the other parts), or null for the whole model (every tiled part). */
+  mesh: number | null;
   textureSize(texture: number): { w: number; h: number } | null;
   /** The user chose Edit anyway for the selected part (lifts its baked skip). */
   editAnyway?: boolean;
@@ -58,32 +59,27 @@ export function computeAutoMatch(input: {
 
   const iso = (p: Part) => Math.sqrt(p.density.u * p.density.v);
   const changed: AutoMatchResult['changed'] = [];
-  const references = new Map<number, AutoMatchResult['reference']>();
-  // One reference per texture group, computed once from the current densities of all its members.
-  const groups = new Map<string, Part[]>();
-  for (const p of parts) groups.set(p.key, [...(groups.get(p.key) ?? []), p]);
-  const groupRef = new Map<string, AutoMatchResult['reference']>();
-  for (const [key, members] of groups) {
-    const target = groupTargetDensity(members.map((o) => ({ partId: `mesh:${o.mesh}`, densityPxM: iso(o) })));
-    if (target.source === 'default') { groupRef.set(key, { densityPxM: target.density, source: 'default' }); continue; }
-    const given = target.sourceIds.map((id) => partName(model, Number(id.slice(5))));
-    groupRef.set(key, { densityPxM: target.density, source: 'parts', sourcePart: given[0]!, sourceParts: given });
+  // Scope: a selected part is matched to the rest of the model (the median texel density of every OTHER tiled part); with no
+  // part selected, every tiled part gets the median of all of them, so all parts end with the same texels per metre.
+  const pool = mesh === null ? parts : parts.filter((p) => p.mesh !== mesh);
+  const sorted = [...pool].sort((x, y) => iso(x) - iso(y));
+  let reference: AutoMatchResult['reference'];
+  if (sorted.length === 0) reference = { densityPxM: DEFAULT_TARGET_DENSITY_PX_M, source: 'default' };
+  else {
+    const mid = sorted.length >> 1;
+    const given = sorted.length % 2 ? [sorted[mid]!] : [sorted[mid - 1]!, sorted[mid]!];
+    const density = given.reduce((n, p) => n + iso(p), 0) / given.length;
+    reference = { densityPxM: density, source: 'parts', sourcePart: given[0]!.name, sourceParts: given.map((p) => p.name) };
   }
-  for (const p of parts) {
-    const reference = groupRef.get(p.key)!;
-    const target = { density: reference.densityPxM };
-    references.set(p.mesh, reference);
-    const u = scaleForTargetDensity(p.facts.worldPerUv!, p.density.u, target.density);
-    const v = scaleForTargetDensity(p.facts.worldPerUv!, p.density.v, target.density);
+  for (const p of mesh === null ? parts : parts.filter((x) => x.mesh === mesh)) {
+    const u = scaleForTargetDensity(p.facts.worldPerUv!, p.density.u, reference.densityPxM);
+    const v = scaleForTargetDensity(p.facts.worldPerUv!, p.density.v, reference.densityPxM);
     if (!u || !v) continue;
     if (Math.abs(u.scaleU - 1) <= UNCHANGED_EPS && Math.abs(v.scaleU - 1) <= UNCHANGED_EPS) continue;
     changed.push({
-      mesh: p.mesh, name: p.name, scaleU: u.scaleU, scaleV: v.scaleU, referenceDensityPxM: target.density,
+      mesh: p.mesh, name: p.name, scaleU: u.scaleU, scaleV: v.scaleU, referenceDensityPxM: reference.densityPxM,
       repeatSize: { u: p.facts.worldPerUv!.u / u.scaleU, v: p.facts.worldPerUv!.v / v.scaleU },
     });
   }
-
-  // The panel shows one reference: the selected part's, else the first changed part's, else the default.
-  const reference = references.get(mesh) ?? (changed[0] ? references.get(changed[0].mesh) : undefined) ?? { densityPxM: 512, source: 'default' as const };
   return { reference, changed, skipped };
 }

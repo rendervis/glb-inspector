@@ -3,11 +3,31 @@ import { AbortedError } from '../safety/abortable';
 import type { ExpectedChanges, SemanticReport } from './semantics';
 import type { OptimizeRunner, ResizeReply, ResizeRequest, TransformReply, TransformRequest, WorkerPort } from './protocol';
 
+/**
+ * Why a worker failed without a message. The browser gives no reason when a worker's script (or a module it imports) cannot be
+ * loaded. Every build gives its files new names, so the page's own entry script is requested once more: when the server no longer
+ * has it, this page is older than the app on the server and its worker files are gone too.
+ */
+export async function silentWorkerFailure(entry: string | null, request: (u: string) => Promise<{ ok: boolean; status: number }> = (u) => fetch(u, { method: 'GET', cache: 'no-store', credentials: 'same-origin' })): Promise<string> {
+  if (!entry) return 'The optimizer stopped without giving a reason. Reload the page and try again.';
+  try {
+    const r = await request(entry);
+    if (!r.ok) return `The optimizer could not be loaded from the server (${r.status}). The app was probably updated while this page was open: reload the page and try again.`;
+  } catch {
+    return 'The optimizer could not be loaded from the server (no connection). Check the connection, reload the page and try again.';
+  }
+  return 'The optimizer stopped without giving a reason (the browser may have run out of memory). Close other heavy tabs and try again.';
+}
+
+/** The page's entry module (the built index-<hash>.js, or /src/main.ts in dev). */
+const entryScript = (): string | null => (typeof document === 'undefined' ? null : document.querySelector<HTMLScriptElement>('script[type="module"][src]')?.src ?? null);
+
+/** The Worker must be created at the call site as `new Worker(new URL('./x.ts', import.meta.url), ...)`: Vite bundles exactly that form. */
 function wrap<Req, Rep>(worker: Worker): WorkerPort<Req, Rep> {
   return {
     post: (message, transfer) => worker.postMessage(message, transfer ?? []),
     onReply: (callback) => { worker.onmessage = (event: MessageEvent<Rep>) => callback(event.data); },
-    onFail: (callback) => { worker.onerror = (event) => callback(event.message || 'A worker stopped unexpectedly.'); },
+    onFail: (callback) => { worker.onerror = (event) => { if (event.message) callback(event.message); else void silentWorkerFailure(entryScript()).then(callback); }; },
     terminate: () => worker.terminate(),
   };
 }

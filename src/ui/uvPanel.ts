@@ -137,7 +137,8 @@ export function patchUvPanel(root: ParentNode, uv: UvEditState): void {
   const dens = q('uv-density'); if (dens) dens.textContent = uvDensityText(uv);
   const rep = q('uv-repeat-out'); if (rep) rep.textContent = uvRepeatText(uv);
   const auto = q<HTMLButtonElement>('uv-auto-match');
-  if (auto) auto.disabled = uv.blockReason !== null;
+  // Auto-match also works with no part selected (then on every tiled part); only a real refusal of this part turns it off.
+  if (auto) auto.disabled = uv.blockReason !== null && uv.wholeModel !== true;
   patchMatch(q('uv-match'), uv);
   const err = q('uv-error'); if (err) { err.textContent = uv.error ?? ''; err.hidden = uv.error === null; }
 }

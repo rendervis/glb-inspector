@@ -72,8 +72,9 @@ export interface EditModeDeps {
     /** One preview per UV set (default: the real three.js one). */
     makePreview?(set: number): UvPreview;
   };
-  /** Auto-match texture scale for the target part: the matched scales per changed part, or null when nothing can be matched (Requirement 14). Absent = no Auto-match. */
-  uvAutoMatch?(mesh: number): AutoMatchResult | null;
+  /** Auto-match texture scale: `mesh` = the selected part (only it changes, matched to the other parts), null = the whole model (every
+   *  tiled part gets the same texel density). The matched scales per changed part, or null when nothing can be matched. Absent = no Auto-match. */
+  uvAutoMatch?(mesh: number | null): AutoMatchResult | null;
   /** structure: the panel must be rebuilt; readout: only the numbers changed (never rebuild while the slider is dragged). */
   changed(kind: 'structure' | 'readout'): void;
   toast(text: string): void;
@@ -86,7 +87,7 @@ export type PivotCommit = Pick<PivotState, 'anchor' | 'move'>;
 export interface UvCommit { transforms: Map<number, UvTransform>; ops: UvEditOp[] }
 
 export const UV_AUTO_MATCH_NONE = 'Auto-match found no part to change, so nothing was changed.';
-export const UV_NEEDS_PART = 'Select one part in the object tree or in the viewer to adjust its UV mapping. UV mapping is set per part, because each part has its own texture size and surface area.';
+export const UV_NEEDS_PART = 'Select one part in the object tree or in the viewer to adjust its UV mapping by hand. UV mapping is set per part, because each part has its own texture size and surface area. "Auto-match texture scale" works without a selection: it gives every tiled part the same texel density.';
 
 export interface EditMode {
   view(): EditViewState;
@@ -160,7 +161,7 @@ export function createEditMode(deps: EditModeDeps): EditMode {
   const uvFactsCache = new Map<number, UvTargetFacts | null>();
   const uvStates = new Map<number, UvEditState>();
   const uvPreviews = new Map<number, UvPreview[]>();
-  const uvBlockedWhole = createUvEditState({ blockReason: UV_NEEDS_PART });
+  let uvBlockedWhole: UvEditState = { ...createUvEditState({ blockReason: UV_NEEDS_PART }), wholeModel: true };
   let uvMode = false;
   // Pivot: the whole-model state and the live preview of the default scene's root objects. Both live only as long as the session.
   let pivotState: PivotState | null = null;
@@ -381,6 +382,7 @@ export function createEditMode(deps: EditModeDeps): EditMode {
     session = createEditSession(`edit-${sessionCounter}-closed`);
     uvRestoreAll();
     uvStates.clear();
+    uvBlockedWhole = { ...createUvEditState({ blockReason: UV_NEEDS_PART }), wholeModel: true };
     uvFactsCache.clear();
     uvMode = false;
     waiting = false;
@@ -430,11 +432,12 @@ export function createEditMode(deps: EditModeDeps): EditMode {
     },
     uvAutoMatch() {
       if (phase !== 'active' || !deps.uv) return;
+      // The selection is the scope: a selected part changes alone; with the whole model as the target every tiled part changes.
       const mesh = uvMeshOfTarget();
-      if (mesh === null) { deps.toast(UV_NEEDS_PART); return; }
       const result = deps.uvAutoMatch?.(mesh) ?? null;
       if (!result || result.changed.length === 0) { deps.toast(UV_AUTO_MATCH_NONE); return; }
-      const hold = uvStateOf(mesh);
+      if (mesh === null) uvBlockedWhole = { ...uvBlockedWhole, match: { result, manualOverride: false } };
+      const hold = mesh === null ? null : uvStateOf(mesh);
       for (const c of result.changed) {
         const st = uvStateOf(c.mesh);
         if (!st || uvBlockReason(st)) continue; // baked or blocked parts are never changed
@@ -445,7 +448,7 @@ export function createEditMode(deps: EditModeDeps): EditMode {
         setPendingEdit(session, `mesh:${c.mesh}`, { uv: next });
       }
       // The target part also holds the result (reference and skipped list) when it is not one of the changed parts.
-      if (hold && !result.changed.some((c) => c.mesh === mesh)) {
+      if (mesh !== null && hold && !result.changed.some((c) => c.mesh === mesh)) {
         const next = uvApplyMatch(hold, result, mesh);
         uvStates.set(mesh, next);
         setPendingEdit(session, session.target.key, { uv: next });

@@ -130,88 +130,103 @@ describe('computeAutoMatch', () => {
   const { json, binChunk } = parsed.container;
   const ctx = { model: readSourceModel(json), buffers: resolveBuffers(json, binChunk ? new Uint8Array(makeGlb(EXTENTS).slice(binChunk.offset, binChunk.offset + binChunk.length)) : null), textureSize: () => ({ w: 1024, h: 1024 }) };
 
-  it('matches every tiled part of a texture group to ONE median density on both axes, and skips baked', () => {
+  // Densities: Top 2048, Leg 4096, Lone 3072 px/m; Atlas is baked (skipped).
+  it('a selected part changes alone, matched to the median of the OTHER tiled parts', () => {
     const r = computeAutoMatch({ ...ctx, mesh: 0 });
-    // Top (2048 px/m) and Leg (4096 px/m) share a texture: both end at the median of the two, 3072 px/m.
-    expect(r.reference.source).toBe('parts');
-    expect(r.reference.densityPxM).toBeCloseTo(3072);
-    expect(r.reference.sourceParts).toEqual(['Top', 'Leg']);
-    const by = (n: string) => r.changed.find((c) => c.name === n)!;
-    expect(r.changed.map((c) => c.name).sort()).toEqual(['Leg', 'Lone', 'Top']);
-    expect(by('Top').scaleU).toBeCloseTo(1.5);
-    expect(by('Top').scaleV).toBeCloseTo(1.5);
-    expect(by('Top').repeatSize.u).toBeCloseTo(1 / 3);
-    expect(by('Leg').scaleU).toBeCloseTo(0.75);
-    expect(by('Leg').scaleV).toBeCloseTo(0.75);
-    expect(by('Top').referenceDensityPxM).toBeCloseTo(3072);
-    expect(by('Leg').referenceDensityPxM).toBeCloseTo(3072);
-    // Resulting density (1024 px / (0.5 m per UV unit / scale)) is 3072 on both axes for each member.
-    expect(2048 * by('Top').scaleU).toBeCloseTo(3072);
-    expect(4096 * by('Leg').scaleV).toBeCloseTo(3072);
-    // Lone has no sibling on its texture: 3072 px/m goes to the 512 px/m default.
-    expect(by('Lone').scaleU).toBeCloseTo(512 / 3072);
-    expect(by('Lone').referenceDensityPxM).toBe(512);
+    // others: Leg 4096 and Lone 3072 -> 3584 px/m
+    expect(r.reference.densityPxM).toBeCloseTo(3584);
+    expect(r.reference.sourceParts).toEqual(['Lone', 'Leg']);
+    expect(r.changed.map((c) => c.name)).toEqual(['Top']);
+    expect(r.changed[0]!.scaleU).toBeCloseTo(3584 / 2048);
+    expect(r.changed[0]!.scaleV).toBeCloseTo(3584 / 2048);
     expect(r.skipped.map((s) => [s.mesh, s.name])).toEqual([[2, 'Atlas']]);
-    expect(r.skipped[0]!.reason).not.toBe('');
   });
 
-  it('a three-part group ends uniform at the median', () => {
-    const g = makeGlb([2, 4, 8]); // 2048, 4096, 8192 px/m, all on texture 0 (own-texture mesh index 3 is absent)
+  it('with no part selected every tiled part ends at ONE density (the median of all), baked parts skipped', () => {
+    const r = computeAutoMatch({ ...ctx, mesh: null });
+    expect(r.reference.densityPxM).toBeCloseTo(3072);
+    expect(r.reference.sourceParts).toEqual(['Lone']);
+    const by = (n: string) => r.changed.find((c) => c.name === n)!;
+    expect(r.changed.map((c) => c.name).sort()).toEqual(['Leg', 'Top']); // Lone is already at 3072
+    expect(2048 * by('Top').scaleU).toBeCloseTo(3072);
+    expect(2048 * by('Top').scaleV).toBeCloseTo(3072);
+    expect(4096 * by('Leg').scaleU).toBeCloseTo(3072);
+    expect(r.changed.some((c) => c.name === 'Atlas')).toBe(false);
+  });
+
+  it('a three-part model with no selection ends uniform at the median', () => {
+    const g = makeGlb([2, 4, 8]); // 2048, 4096, 8192 px/m
     const p = parseGlbContainer(g);
     if (!p.ok) throw new Error('fixture');
     const bc = p.container.binChunk!;
-    const r = computeAutoMatch({ model: readSourceModel(p.container.json), buffers: resolveBuffers(p.container.json, new Uint8Array(g.slice(bc.offset, bc.offset + bc.length))), mesh: 0, textureSize: ctx.textureSize });
+    const r = computeAutoMatch({ model: readSourceModel(p.container.json), buffers: resolveBuffers(p.container.json, new Uint8Array(g.slice(bc.offset, bc.offset + bc.length))), mesh: null, textureSize: ctx.textureSize });
     expect(r.reference.densityPxM).toBeCloseTo(4096);
-    expect(r.reference.sourceParts).toEqual(['Leg']);
     const dens = [2048, 4096, 8192];
-    const after = ['Top', 'Leg', 'Atlas'].map((n, i) => dens[i]! * (r.changed.find((c) => c.name === n)?.scaleU ?? 1));
-    after.forEach((d) => expect(d).toBeCloseTo(4096));
+    ['Top', 'Leg', 'Atlas'].forEach((n, i) => expect(dens[i]! * (r.changed.find((c) => c.name === n)?.scaleU ?? 1)).toBeCloseTo(4096));
   });
-  it('a part already at its reference is not listed as changed', () => {
-    const same = parseGlbContainer(makeGlb([2, 2]));
-    if (!same.ok) throw new Error('fixture');
+
+  it('parts already at the reference are not listed as changed', () => {
     const g = makeGlb([2, 2]);
+    const same = parseGlbContainer(g);
+    if (!same.ok) throw new Error('fixture');
     const bc = same.container.binChunk!;
-    const r = computeAutoMatch({ model: readSourceModel(same.container.json), buffers: resolveBuffers(same.container.json, new Uint8Array(g.slice(bc.offset, bc.offset + bc.length))), mesh: 0, textureSize: ctx.textureSize });
+    const r = computeAutoMatch({ model: readSourceModel(same.container.json), buffers: resolveBuffers(same.container.json, new Uint8Array(g.slice(bc.offset, bc.offset + bc.length))), mesh: null, textureSize: ctx.textureSize });
     expect(r.changed).toEqual([]);
   });
 
-  it('a baked target is not changed unless Edit anyway', () => {
-    const r = computeAutoMatch({ ...ctx, mesh: 2 });
-    expect(r.changed.some((c) => c.mesh === 2)).toBe(false);
-    expect(r.skipped).toContainEqual(expect.objectContaining({ mesh: 2 }));
-    expect(computeAutoMatch({ ...ctx, mesh: 2, editAnyway: true }).changed.some((c) => c.mesh === 2)).toBe(true);
+  it('a selected baked part is not changed unless Edit anyway', () => {
+    expect(computeAutoMatch({ ...ctx, mesh: 2 }).changed).toEqual([]);
+    const anyway = computeAutoMatch({ ...ctx, mesh: 2, editAnyway: true });
+    expect(anyway.changed.map((c) => c.mesh)).toEqual([2]);
+    expect(1024 * anyway.changed[0]!.scaleU).toBeCloseTo(3072); // matched to the median of the other three
   });
 });
 describe('Auto-match in the editor wiring', () => {
-  it('previews every changed part only, and Apply hands one matrix per changed part to the run', async () => {
+  it('with a part selected, only THAT part changes in the preview, and Apply sends one matrix for it', async () => {
     const t = await mount();
     t.selection.set({ kind: 'node', node: 0, label: 'Top' });
     q<HTMLButtonElement>('opt-edit-detail')!.click();
     await flush();
     q<HTMLButtonElement>('uv-auto-match')!.click();
-    expect(uvArr(t.geometries[0]!)).toEqual(uvOf(2).map((x) => x * 1.5)); // preview only, on the selected part
-    expect(uvArr(t.geometries[1]!)).toEqual(uvOf(4).map((x) => x * 0.75)); // and on a part that is not selected
-    expect(uvArr(t.geometries[2]!)).toEqual(uvOf(1)); // baked: untouched
-    expect(uvArr(t.geometries[3]!)[2]).toBeCloseTo(3 * (512 / 3072), 5);
+    const s = 3584 / 2048;
+    uvArr(t.geometries[0]!).forEach((x, i) => expect(x).toBeCloseTo(uvOf(2)[i]! * s, 5));
+    expect(uvArr(t.geometries[1]!)).toEqual(uvOf(4));
+    expect(uvArr(t.geometries[2]!)).toEqual(uvOf(1));
+    expect(uvArr(t.geometries[3]!)).toEqual(uvOf(3));
     expect(t.start).not.toHaveBeenCalled();
-    expect(q('editor-pending')!.textContent).toBe('3 parts have unapplied changes');
+    expect(q('editor-pending')!.textContent).toBe('1 part has unapplied changes');
     q<HTMLButtonElement>('edit-apply')!.click();
     await flush();
     expect(t.start).toHaveBeenCalledTimes(1);
-    const ops = [...t.start.mock.calls[0]![0].uvEdits!].sort((a, b) => a.mesh - b.mesh);
-    expect(ops.map((o) => o.mesh)).toEqual([0, 1, 3]);
-    expect(ops[0]!.matrix.map((x) => x + 0)).toEqual([1.5, 0, 0, 0, 1.5, 0, 0, 0, 1]);
-    expect(ops[1]!.matrix[0]).toBeCloseTo(0.75);
+    const ops = t.start.mock.calls[0]![0].uvEdits!;
+    expect(ops.map((o) => o.mesh)).toEqual([0]);
+    expect(ops[0]!.matrix[0]).toBeCloseTo(s);
   });
-  it('a baked part stays untouched while the tiled parts are still matched', async () => {
+
+  it('with no part selected the button is enabled and every tiled part gets the same density', async () => {
+    const t = await mount();
+    q<HTMLButtonElement>('opt-edit-detail')!.click();
+    await flush();
+    const button = q<HTMLButtonElement>('uv-auto-match')!;
+    expect(button.disabled).toBe(false);
+    button.click();
+    uvArr(t.geometries[0]!).forEach((x, i) => expect(x).toBeCloseTo(uvOf(2)[i]! * 1.5, 5));
+    uvArr(t.geometries[1]!).forEach((x, i) => expect(x).toBeCloseTo(uvOf(4)[i]! * 0.75, 5));
+    expect(uvArr(t.geometries[2]!)).toEqual(uvOf(1)); // baked: untouched
+    expect(uvArr(t.geometries[3]!)).toEqual(uvOf(3)); // already at the reference
+    expect(q('editor-pending')!.textContent).toBe('2 parts have unapplied changes');
+    q<HTMLButtonElement>('edit-apply')!.click();
+    await flush();
+    expect([...t.start.mock.calls[0]![0].uvEdits!].map((o) => o.mesh).sort()).toEqual([0, 1]);
+  });
+
+  it('a selected baked part: nothing changes and the user is told why', async () => {
     const t = await mount();
     t.selection.set({ kind: 'node', node: 2, label: 'Atlas' });
     q<HTMLButtonElement>('opt-edit-detail')!.click();
     await flush();
     q<HTMLButtonElement>('uv-auto-match')!.click();
-    expect(uvArr(t.geometries[2]!)).toEqual(uvOf(1));
-    expect(uvArr(t.geometries[0]!)).toEqual(uvOf(2).map((x) => x * 1.5));
-    expect(q('editor-pending')!.textContent).toBe('3 parts have unapplied changes');
+    EXTENTS.forEach((e, i) => expect(uvArr(t.geometries[i]!)).toEqual(uvOf(e)));
+    expect(t.toast).toHaveBeenCalled();
   });
 });

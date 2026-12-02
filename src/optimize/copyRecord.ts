@@ -32,6 +32,8 @@ export interface AppliedOps {
   compression: CompressionChoice;
   /** What the user set by hand in the editor and the copy still holds: the parts whose triangles were reduced, and the pivot. */
   manual?: ManualEdits;
+  /** Flipped faces were already turned in this copy: later runs from it do not look again. */
+  facesOriented?: boolean;
 }
 export interface ManualEdits { meshes: ReadonlySet<number>; pivot: boolean }
 export const EMPTY_APPLIED_OPS: AppliedOps = Object.freeze({ textureCaps: new Map(), meshRatios: new Map(), uvMatrices: new Map(), placement: null, compression: 'none' as CompressionChoice });
@@ -78,6 +80,8 @@ export interface RunRequest {
   compression: CompressionChoice;
   /** What the shown copy contains (empty for a run from the Original); `recordFromRun` composes on top of it. */
   base: AppliedOps;
+  /** Turn flipped faces in this run (false when the shown copy already had it). */
+  orientFaces?: boolean;
   /** 'editor': the run applies only the editor's changes (no Budgets step); they are then recorded as hand edits. */
   origin?: 'editor' | 'optimize';
 }
@@ -128,7 +132,7 @@ export function runInputsFor(shown: ShownBytes, record: CopyRecord | null, inten
     if (computed && !(near(computed.factor, 1) && computed.offset.every((v) => Math.abs(v) <= EPS))) placement = { ...computed, anchor: p.anchor, move: p.move };
   }
 
-  return { source, bytes: shown.bytes, perTexture, perMesh: ratiosFor(source, intent.perMesh, have), uv, placement, compression: intent.compression, base: have };
+  return { source, bytes: shown.bytes, perTexture, perMesh: ratiosFor(source, intent.perMesh, have), uv, placement, compression: intent.compression, base: have, orientFaces: !have.facesOriented };
 }
 
 /** What a finished run produced, as the record needs it. */
@@ -179,7 +183,7 @@ export function recordFromRun<V>(previous: CopyRecord | null, request: RunReques
   const meshes = new Set(before.meshes);
   if (request.origin === 'editor') for (const mesh of request.perMesh.keys()) if (byMesh.has(mesh)) meshes.add(mesh);
   const pivot = request.origin === 'editor' ? before.pivot || (!!request.placement && !!report.placement) : before.pivot && !(request.placement && report.placement);
-  const appliedOps: AppliedOps = { textureCaps, meshRatios, uvMatrices, placement, compression: report.compression ?? 'none', ...(meshes.size > 0 || pivot ? { manual: { meshes, pivot } } : {}) };
+  const appliedOps: AppliedOps = { textureCaps, meshRatios, uvMatrices, placement, compression: report.compression ?? 'none', ...(meshes.size > 0 || pivot ? { manual: { meshes, pivot } } : {}), ...(base.facesOriented || request.orientFaces ? { facesOriented: true } : {}) };
   return { bytes: output.bytes, fileBytes: output.fileBytes, verification: output.verification, appliedOps, sourceOfRun: request.source };
 }
 

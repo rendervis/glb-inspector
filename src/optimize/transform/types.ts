@@ -1,7 +1,7 @@
 // Public types of the Transform_Module. This folder is deliberately self-contained (no DOM, no Inspector imports) so it
 // can be copied into another project (FurnishAR) as it is.
 
-export type TransformName = 'textureResize' | 'simplify' | 'dedup' | 'prune' | 'uvEdit' | 'placement' | 'compression';
+export type TransformName = 'textureResize' | 'simplify' | 'dedup' | 'prune' | 'uvEdit' | 'placement' | 'compression' | 'orientFaces';
 export type CompressionKind = 'none' | 'draco' | 'meshopt';
 /** Quantization bits per attribute kind, as written (position and normal bits are what the tolerance is derived from). */
 export interface QuantizationBits { position: number; normal: number; texCoord: number; color: number; generic: number }
@@ -77,6 +77,8 @@ export type SimplifyFunction = (meshes: readonly SimplifyMeshInput[], context: S
 export interface UvEditOp { mesh: number; primitive: number; uvSet: number; matrix: number[] }
 
 export interface TransformOptions {
+  /** Turn triangles whose winding points against their own vertex normals (flipped faces). */
+  orientFaces?: boolean;
   /** Bakes an affine transform into TEXCOORD_n of the listed primitives. Applied after simplify, before cleanup (and so before compression). */
   uvEdits?: readonly UvEditOp[];
   /** Replaces the indices of simplified primitives, then drops the vertices nothing uses. Applied after resize/encode, before cleanup. */
@@ -137,6 +139,8 @@ export interface TransformReport {
   /** The placement that was applied, or null / absent. */
   placement?: PlacementOptions | null;
   /** The primitives whose TEXCOORD data was rewritten; split is true when a shared accessor was copied first. tangentRewritten is true when the primitive's TANGENT values were changed (false when absent or left byte-identical). Absent or empty without UV edits. */
+  /** Primitives whose flipped triangles were turned (original indices). */
+  oriented?: Array<{ mesh: number; primitive: number; flipped: number }>;
   uvEdited?: Array<{ mesh: number; primitive: number; uvSet: number; split: boolean; tangentRewritten?: boolean }>;
   /** Present when the simplifier ran (even when it changed nothing). */
   simplified?: SimplifyReport | null;

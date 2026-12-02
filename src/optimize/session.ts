@@ -25,7 +25,7 @@ import { formatBytes } from '../sizeCheck';
 import { expectedFromTransformReport, sideOf, type ExpectedChanges } from './semantics';
 import { withCompression } from './compressionExpected';
 import { withTangentRewrites, withUvEdits } from './uvExpected';
-import { withSimplification } from './simplifyReport';
+import { withOrientedFaces, withSimplification } from './simplifyReport';
 import { alphaUsesOf, rolesOf, type AlphaUse, type Result, type Role } from './reencode';
 import type { ImageType } from '../profiles/types';
 import type { Anchor, Vec3 } from './placement';
@@ -153,6 +153,8 @@ oots the original indices of the default scene's root nodes.
    * what the verification is told to expect; any other UV change fails it.
    */
   uvEdits?: readonly UvEditOp[];
+  /** Turn flipped faces (done once: a copy that already had it applied does not ask again). */
+  orientFaces?: boolean;
 }
 
 type Job = { usage: ImageUsage; max: number | null; id: number; work: ResizeWorkItem; encode?: { roles: Role[]; alphaUses: AlphaUse[]; allowed: ImageType[] } };
@@ -565,7 +567,7 @@ export class OptimizeSession<V> {
       let expected: ExpectedChanges = expectedFromTransformReport(resizedList.map((r) => ({ index: r.index, digest: digestBytes(new Uint8Array(r.bytes)), toSize: [r.width, r.height] as [number, number], toBytes: r.bytes.byteLength, toMime: r.mimeType })));
       const chosen: ChosenPlacement | undefined = placement?.anchor ? { anchor: placement.anchor, move: placement.move ?? [0, 0, 0] } : undefined;
       if (placement) expected = { ...expected, placement: { factor: placement.factor, offset: [...placement.offset] as [number, number, number], roots: [...placement.roots] } };
-      const transformed = await ask({ type: 'transform', bytes: copy, dedup: input.dedup, prune: input.prune, resized: resizedList, compression, ...(uvEdits ? { uvEdits: [...uvEdits] } : {}), ...(placement ? { placement: { factor: placement.factor, offset: placement.offset } } : {}), ...(simplify ? { simplify: { maxDeviationM: simplify.maxDeviationMm / 1000, budget: simplify.budget, ...(simplify.perMesh && simplify.perMesh.size > 0 ? { perMesh: [...simplify.perMesh] } : {}) } } : {}) }, [copy, ...resizedList.map((r) => r.bytes)]);
+      const transformed = await ask({ type: 'transform', bytes: copy, dedup: input.dedup, prune: input.prune, ...(input.orientFaces ? { orientFaces: true } : {}), resized: resizedList, compression, ...(uvEdits ? { uvEdits: [...uvEdits] } : {}), ...(placement ? { placement: { factor: placement.factor, offset: placement.offset } } : {}), ...(simplify ? { simplify: { maxDeviationM: simplify.maxDeviationMm / 1000, budget: simplify.budget, ...(simplify.perMesh && simplify.perMesh.size > 0 ? { perMesh: [...simplify.perMesh] } : {}) } } : {}) }, [copy, ...resizedList.map((r) => r.bytes)]);
       this.meter.release('transform-copy');
       for (const j of plan.jobs) this.meter.release(`kept:${j.id}`); // those image bytes were handed to the transform
       this.alive(token);
@@ -589,6 +591,7 @@ export class OptimizeSession<V> {
       }
       // Simplified primitives may differ in shape by design, within the limit the run was held to (measured again by verification).
       expected = withSimplification(expected, transformed.report.simplified);
+      expected = withOrientedFaces(expected, transformed.report.oriented);
       // Baked UVs may differ by design, exactly as the transform reports (and only there); so may the TANGENTs rewritten with them.
       expected = withUvEdits(expected, uvEdits, transformed.report.uvEdited);
       expected = withTangentRewrites(expected, uvEdits, transformed.report.uvEdited);

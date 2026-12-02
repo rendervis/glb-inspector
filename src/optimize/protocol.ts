@@ -67,7 +67,7 @@ export interface ResizedImageMessage {
 
 export type TransformRequest =
   | { type: 'scan'; bytes: ArrayBuffer }
-  | { type: 'transform'; bytes: ArrayBuffer; dedup: boolean; prune: boolean; resized: ResizedImageMessage[]; /** Written last; absent = none. */ compression?: CompressionKind; /** Root-node placement / unit fix; absent = none. */ placement?: PlacementOptions; /** Baked UV edits (column-major 3x3 per primitive); absent = none. */ uvEdits?: UvEditOp[]; /** Simplification: shape-change limit (metres), the rendered triangle budget (null = explicit ratios only) and Edit mode ratios; absent = none. */ simplify?: SimplifyRequest };
+  | { type: 'transform'; bytes: ArrayBuffer; dedup: boolean; prune: boolean; /** Turn flipped faces. */ orientFaces?: boolean; resized: ResizedImageMessage[]; /** Written last; absent = none. */ compression?: CompressionKind; /** Root-node placement / unit fix; absent = none. */ placement?: PlacementOptions; /** Baked UV edits (column-major 3x3 per primitive); absent = none. */ uvEdits?: UvEditOp[]; /** Simplification: shape-change limit (metres), the rendered triangle budget (null = explicit ratios only) and Edit mode ratios; absent = none. */ simplify?: SimplifyRequest };
 
 export interface SimplifyRequest { maxDeviationM: number; budget: number | null; perMesh?: Array<[number, number]> }
 

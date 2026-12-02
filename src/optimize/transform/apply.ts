@@ -304,6 +304,44 @@ function textureSlots(value: unknown, path: string, out: Array<{ slot: string; t
   }
 }
 
+/**
+ * Flipped faces: a triangle whose winding (the side the renderer draws) points against the vertex normals it is shaded with is
+ * turned (two indices swapped). Positions, normals and every attribute stay as they are; only the order inside such triangles
+ * changes, so the surface and its lighting are unchanged and the triangle becomes visible from the side its normals face.
+ * Indexed triangle lists with NORMAL only; a primitive whose index accessor is shared gets its own copy.
+ */
+export function orientFaces(doc: Document): Array<{ mesh: number; primitive: number; flipped: number }> {
+  const out: Array<{ mesh: number; primitive: number; flipped: number }> = [];
+  doc.getRoot().listMeshes().forEach((mesh, mi) => mesh.listPrimitives().forEach((prim, pi) => {
+    const idx = prim.getIndices(), pos = prim.getAttribute('POSITION'), nrm = prim.getAttribute('NORMAL');
+    if (!idx || !pos || !nrm || prim.getMode() !== 4) return;
+    const src = idx.getArray();
+    if (!src) return;
+    const a = new Uint32Array(src.length); for (let i = 0; i < src.length; i++) a[i] = src[i]!;
+    const p = [0, 0, 0], q = [0, 0, 0], r = [0, 0, 0], n = [0, 0, 0], t: number[] = [];
+    let flipped = 0;
+    for (let i = 0; i + 2 < a.length; i += 3) {
+      pos.getElement(a[i]!, p); pos.getElement(a[i + 1]!, q); pos.getElement(a[i + 2]!, r);
+      const ux = q[0]! - p[0]!, uy = q[1]! - p[1]!, uz = q[2]! - p[2]!, vx = r[0]! - p[0]!, vy = r[1]! - p[1]!, vz = r[2]! - p[2]!;
+      const fx = uy * vz - uz * vy, fy = uz * vx - ux * vz, fz = ux * vy - uy * vx;
+      const fl = Math.hypot(fx, fy, fz);
+      if (!(fl > 0)) continue;
+      n[0] = 0; n[1] = 0; n[2] = 0;
+      for (let k = 0; k < 3; k++) { nrm.getElement(a[i + k]!, t); n[0] += t[0]!; n[1] += t[1]!; n[2] += t[2]!; }
+      const nl = Math.hypot(n[0]!, n[1]!, n[2]!);
+      if (!(nl > 0)) continue;
+      // clearly against its normals (more than ~100 degrees), so curved or creased surfaces are never touched by accident
+      if ((fx * n[0]! + fy * n[1]! + fz * n[2]!) / (fl * nl) < -0.17) { const b = a[i + 1]!; a[i + 1] = a[i + 2]!; a[i + 2] = b; flipped++; }
+    }
+    if (flipped === 0) return;
+    const max = a.reduce((m, v) => (v > m ? v : m), 0);
+    const arr = max < 65536 ? Uint16Array.from(a) : a;
+    prim.setIndices(doc.createAccessor().setType('SCALAR').setArray(arr).setBuffer(idx.getBuffer()));
+    out.push({ mesh: mi, primitive: pi, flipped });
+  }));
+  return out;
+}
+
 /** Name of what is wrong with a TANGENT accessor for a UV edit (requirement 15.7), or null when it is plain float. */
 function tangentKindWord(acc: Json, prim: Json, view: Json | null): string | null {
   if (asObj(prim.extensions)?.KHR_draco_mesh_compression) return 'Draco-compressed';

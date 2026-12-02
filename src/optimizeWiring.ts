@@ -673,7 +673,9 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
         ...(options.placement && (!editor || editor.pivot) ? { placement: options.placement } : {}),
         compression: editor ? (shown.kind === 'copy' && copyRecord ? copyRecord.appliedOps.compression : 'none') : options.compression,
       };
-      const request = { ...runInputsFor(shown, copyRecord, intent, bounds), origin: editor ? 'editor' as const : 'optimize' as const };
+      const inputs = runInputsFor(shown, copyRecord, intent, bounds);
+      // Flipped faces are turned once, by "Create optimized copy" / "Optimize"; the editor's Apply only applies the edits.
+      const request = { ...inputs, orientFaces: !editor && inputs.orientFaces === true, origin: editor ? 'editor' as const : 'optimize' as const };
       const candidates = editor
         ? [{ label: 'Your edits', maxSide: null, perTexture: new Map<number, number>(), steps: { cleanup: options.dedup || options.prune, encode: false, placement: request.placement !== null, simplify: request.perMesh.size > 0, compression: request.compression } }]
         : plan!.attempts;
@@ -687,7 +689,7 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
       runRequest = request;
       runVariant = request.source === 'copy' ? 'optimized' : 'original';
       runBaseline = request.source === 'copy' ? { bytes: request.bytes, fileBytes: request.bytes.byteLength, fileName: s.fileName, measurements: src.measurements } : null;
-      const started = session.start({ fileName: s.fileName, bytes: request.bytes, originalFileBytes: src.fileSize, dedup: options.dedup, prune: options.prune, rows: p.rows, perTexture: new Map(), imageBytes: p.imageBytes, estimates: p.estimates, encode: { json: p.json, allowed }, ...(fix && roots ? { placement: { factor: fix.factor, offset: fix.offset, roots, anchor: fix.anchor, move: fix.move } } : {}), simplify: { maxDeviationMm: options.maxDeviationMm ?? 1, budget: editor ? null : keyContext().budgets.maxTriangles, ...(request.perMesh.size > 0 ? { perMesh: request.perMesh } : {}), largestMeshTriangles: largestMeshTriangles(p.json) }, ...(request.uv.size > 0 && uvOps.length > 0 ? { uvEdits: uvOps } : {}), plan: { targetBytes: editor ? null : plan!.targetBytes, candidates, floor, originalMeetsAll: editor ? false : plan!.originalMeetsAll } });
+      const started = session.start({ fileName: s.fileName, bytes: request.bytes, originalFileBytes: src.fileSize, dedup: options.dedup, prune: options.prune, rows: p.rows, perTexture: new Map(), imageBytes: p.imageBytes, estimates: p.estimates, encode: { json: p.json, allowed }, ...(fix && roots ? { placement: { factor: fix.factor, offset: fix.offset, roots, anchor: fix.anchor, move: fix.move } } : {}), simplify: { maxDeviationMm: options.maxDeviationMm ?? 1, budget: editor ? null : keyContext().budgets.maxTriangles, ...(request.perMesh.size > 0 ? { perMesh: request.perMesh } : {}), largestMeshTriangles: largestMeshTriangles(p.json) }, ...(request.orientFaces && !editor ? { orientFaces: true } : {}), ...(request.uv.size > 0 && uvOps.length > 0 ? { uvEdits: uvOps } : {}), plan: { targetBytes: editor ? null : plan!.targetBytes, candidates, floor, originalMeetsAll: editor ? false : plan!.originalMeetsAll } });
       lastRunUv = options.uv;
       accepted = started.started;
       if (started.started) {

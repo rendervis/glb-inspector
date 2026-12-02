@@ -3,7 +3,7 @@
 //   optimizeGlb(bytes, { dedup, prune, resizedImages })  ->  { ok: true, output, report } | { ok: false, error }
 //
 // Allowed transforms: replace resized or re-encoded images (done by the caller's worker; PNG, JPEG or WebP), dedup, prune, and\n// (last) Draco or Meshopt geometry compression. Nothing else.
-import { applyPlacement, applyResizedImages, applyUvEdit, uvEditProblem, applySimplification, collectSimplifyInput, cleanupSteps, countProperties, createIO, LIBRARY_VERSION, placementProblem, prepareCompression, quantizationFor } from './apply';
+import { applyPlacement, applyResizedImages, applyUvEdit, orientFaces, uvEditProblem, applySimplification, collectSimplifyInput, cleanupSteps, countProperties, createIO, LIBRARY_VERSION, placementProblem, prepareCompression, quantizationFor } from './apply';
 import { scanGlb } from './scan';
 import { readGlbJson } from './glbIO';
 import { markerKeyFor, markMaterials, recordTextureIdentities, repackGlb, restoreTextureIdentities } from './textureIdentity';
@@ -20,7 +20,7 @@ export async function optimizeGlb(input: Uint8Array, options: TransformOptions):
   if (!scan.ok) return { ok: false, error: scan.error };
   const resized = options.resizedImages ?? new Map();
   const compression = options.compression ?? 'none';
-  if (!options.dedup && !options.prune && resized.size === 0 && compression === 'none' && !options.placement && !options.simplify && !(options.uvEdits && options.uvEdits.length > 0)) {
+  if (!options.dedup && !options.prune && resized.size === 0 && compression === 'none' && !options.placement && !options.simplify && !(options.uvEdits && options.uvEdits.length > 0) && !options.orientFaces) {
     return { ok: false, error: { kind: 'no-operations', message: 'No operation was selected, so there is nothing to do.' } };
   }
   try {
@@ -50,6 +50,9 @@ export async function optimizeGlb(input: Uint8Array, options: TransformOptions):
       }
       simplified = { ...outcome.report, skipped: [...input.skipped, ...outcome.report.skipped].sort((a, b) => a.mesh - b.mesh) };
     }
+    // Flipped faces: after simplify (it works on the final triangles), before cleanup (indices are still the input file's).
+    let oriented: NonNullable<TransformReport['oriented']> = [];
+    if (options.orientFaces) { oriented = orientFaces(doc); if (oriented.length > 0) applied.push('orientFaces'); }
     // UV edit: after simplify (which rewrites the vertices), before cleanup and compression (which would encode the UVs).
     let uvEdited: NonNullable<TransformReport['uvEdited']> = [];
     if (options.uvEdits && options.uvEdits.length > 0) {
@@ -110,7 +113,7 @@ export async function optimizeGlb(input: Uint8Array, options: TransformOptions):
         compressionSkipped,
         quantization: writtenKind ? quantizationFor(writtenKind) : null,
         placement: options.placement ? { factor: options.placement.factor, offset: [...options.placement.offset] as [number, number, number] } : null,
-        simplified,
+        simplified, ...(oriented.length > 0 ? { oriented } : {}),
         uvEdited,
         library: { name: '@gltf-transform', version: LIBRARY_VERSION },
       },

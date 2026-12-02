@@ -37,7 +37,7 @@ async function handle(m: TransformRequest): Promise<void> {
   const resizedImages = new Map(m.resized.map((r) => [r.index, { bytes: new Uint8Array(r.bytes), mimeType: r.mimeType, width: r.width, height: r.height, fromBytes: r.fromBytes }] as const));
   // The simplifier (WebAssembly) is loaded only when a run simplifies; the pure selection lives in simplifyPlan.ts.
   const simplify = m.simplify ? makeSimplifyFunction((await codecs.meshoptSimplifier()) as MeshoptSimplifierLike, { maxDeviationM: m.simplify.maxDeviationM, budget: m.simplify.budget, perMesh: new Map(m.simplify.perMesh ?? []) }) : undefined;
-  const result = await optimizeGlb(new Uint8Array(m.bytes), { dedup: m.dedup, prune: m.prune, resizedImages, compression: m.compression ?? 'none', ...(m.placement ? { placement: m.placement } : {}), ...(m.uvEdits && m.uvEdits.length > 0 ? { uvEdits: m.uvEdits } : {}), ...(simplify ? { simplify } : {}), codecs });
+  const result = await optimizeGlb(new Uint8Array(m.bytes), { dedup: m.dedup, prune: m.prune, resizedImages, ...(m.orientFaces ? { orientFaces: true } : {}), compression: m.compression ?? 'none', ...(m.placement ? { placement: m.placement } : {}), ...(m.uvEdits && m.uvEdits.length > 0 ? { uvEdits: m.uvEdits } : {}), ...(simplify ? { simplify } : {}), codecs });
   if (!result.ok) { reply({ type: 'failed', error: result.error }); return; }
   const out = result.output.slice().buffer;
   reply({ type: 'transformed', bytes: out, report: result.report }, [out]);

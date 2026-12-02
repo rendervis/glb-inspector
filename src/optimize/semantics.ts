@@ -146,8 +146,15 @@ function withoutDefaults(material: Json): Json {
   // glTF defaults that the writer (glTF-Transform) omits: an explicit normal scale 1 or occlusion strength 1 is the same material.
   if (isRecord(m.normalTexture) && m.normalTexture.scale === 1) delete m.normalTexture.scale;
   if (isRecord(m.occlusionTexture) && m.occlusionTexture.strength === 1) delete m.occlusionTexture.strength;
+  // More defaults the writer omits: texCoord 0 on a texture reference, and empty extensions / extras objects.
+  const empty = (o: Json, k: string) => { if (isRecord(o[k]) && Object.keys(o[k] as Json).length === 0) delete o[k]; };
+  const tidyRef = (r: unknown) => { if (!isRecord(r)) return; if (r.texCoord === 0) delete r.texCoord; empty(r, 'extensions'); empty(r, 'extras'); };
+  for (const k of ['normalTexture', 'occlusionTexture', 'emissiveTexture']) tidyRef(m[k]);
+  empty(m, 'extensions'); empty(m, 'extras');
   const pbr = m.pbrMetallicRoughness;
   if (isRecord(pbr)) {
+    tidyRef(pbr.baseColorTexture); tidyRef(pbr.metallicRoughnessTexture);
+    empty(pbr, 'extensions'); empty(pbr, 'extras');
     if (canonical(pbr.baseColorFactor) === canonical([1, 1, 1, 1])) delete pbr.baseColorFactor;
     if (pbr.metallicFactor === 1) delete pbr.metallicFactor;
     if (pbr.roughnessFactor === 1) delete pbr.roughnessFactor;

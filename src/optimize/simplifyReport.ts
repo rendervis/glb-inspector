@@ -12,10 +12,13 @@ export function withSimplification(base: ExpectedChanges, report: SimplifyReport
 }
 
 /** Turned faces keep every vertex and the surface: compared like a simplified part with no shape change allowed (float rounding only). */
-export function withOrientedFaces(base: ExpectedChanges, oriented: ReadonlyArray<{ mesh: number; primitive: number }> | undefined): ExpectedChanges {
+export function withOrientedFaces(base: ExpectedChanges, oriented: ReadonlyArray<{ mesh: number; primitive: number; normalsNegated?: number }> | undefined): ExpectedChanges {
   if (!oriented || oriented.length === 0) return base;
   const geometry = new Map<string, ExpectedGeometry>(base.geometry);
-  for (const p of oriented) if (!geometry.has(`${p.mesh}/${p.primitive}`)) geometry.set(`${p.mesh}/${p.primitive}`, { kind: 'simplified', toleranceM: 1e-6 });
+  for (const p of oriented) {
+    const k = `${p.mesh}/${p.primitive}`, had = geometry.get(k);
+    geometry.set(k, { ...(had ?? { kind: 'simplified', toleranceM: 1e-6 }), ...(p.normalsNegated ? { normalsMayFlip: true } : {}) });
+  }
   return { ...base, geometry };
 }
 const count = (n: number): string => n.toLocaleString('en-US');

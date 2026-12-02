@@ -107,7 +107,7 @@ function referenced(indices: Uint32Array, count: number): Uint32Array {
   return Uint32Array.from(out);
 }
 
-interface Spec { kind: 'uv' | 'normal' | 'tangent' | 'color'; o: Read | Float64Array; c: Read | Float64Array; tolerance: number; oHand: number; cHand: number }
+interface Spec { kind: 'uv' | 'normal' | 'tangent' | 'color'; o: Read | Float64Array; c: Read | Float64Array; tolerance: number; oHand: number; cHand: number; mayFlip?: boolean }
 
 /** Attribute steps of a copy that must carry the original values unchanged (simplification without compression): about 2e-6. */
 export const EXACT_ATTRIBUTE_BITS: AttributeBits = { normal: 20, texCoord: 20, color: 20 };
@@ -117,7 +117,7 @@ export const EXACT_ATTRIBUTE_BITS: AttributeBits = { normal: 20, texCoord: 20, c
  * moved by simplification, so each copy vertex must have an original vertex within `vertexToleranceM` (the quantization step
  * when the copy is also compressed, otherwise a few micrometres of rounding) with matching attributes.
  */
-export function compareCompressedPrimitive(o: CompressedSide, c: CompressedSide, toleranceM: number, bits: AttributeBits = DEFAULT_ATTRIBUTE_BITS, simplified?: { vertexToleranceM?: number }, uvMaps: ReadonlyArray<{ uvSet: number; matrix: UvMatrix }> = [], tangentMap?: { matrix: UvMatrix; uvSet: number }): CompressedOutcome {
+export function compareCompressedPrimitive(o: CompressedSide, c: CompressedSide, toleranceM: number, bits: AttributeBits = DEFAULT_ATTRIBUTE_BITS, simplified?: { vertexToleranceM?: number; normalsMayFlip?: boolean }, uvMaps: ReadonlyArray<{ uvSet: number; matrix: UvMatrix }> = [], tangentMap?: { matrix: UvMatrix; uvSet: number }): CompressedOutcome {
   const unreadable = (message: string): CompressedOutcome => ({ kind: 'unreadable', message });
   const mode = (p: Json) => (typeof p.mode === 'number' ? p.mode : 4);
   if (mode(o.prim) !== mode(c.prim)) return { kind: 'changed', message: `the primitive mode changed from ${mode(o.prim)} to ${mode(c.prim)}` };
@@ -164,7 +164,7 @@ export function compareCompressedPrimitive(o: CompressedSide, c: CompressedSide,
       if (ro.components < 3) return unreadable(`${k} has fewer than 3 components`);
       const matO = k === 'NORMAL' ? lo.normal : lo.a, matC = k === 'NORMAL' ? lc.normal : lc.a;
       if (!matO || !matC) return unreadable('a node matrix cannot be inverted, so normals cannot be compared');
-      specs.push({ kind: k === 'NORMAL' ? 'normal' : 'tangent', o: { data: Float32Array.from(worldDirections(ro.data, ro.components, ro.count, matO)), components: 3, count: ro.count }, c: { data: Float32Array.from(worldDirections(rc.data, rc.components, rc.count, matC)), components: 3, count: rc.count }, tolerance: 4 * 2 ** -bits.normal, oHand: k === 'TANGENT' && ro.components === 4 ? 1 : 0, cHand: 0 });
+      specs.push({ ...(k === 'NORMAL' && simplified?.normalsMayFlip ? { mayFlip: true } : {}), kind: k === 'NORMAL' ? 'normal' : 'tangent', o: { data: Float32Array.from(worldDirections(ro.data, ro.components, ro.count, matO)), components: 3, count: ro.count }, c: { data: Float32Array.from(worldDirections(rc.data, rc.components, rc.count, matC)), components: 3, count: rc.count }, tolerance: 4 * 2 ** -bits.normal, oHand: k === 'TANGENT' && ro.components === 4 ? 1 : 0, cHand: 0 });
       if (k === 'TANGENT' && ro.components === 4) {
         // handedness: compared as a one-component colour-like value, exact up to the sign
         specs.push({ kind: 'tangent', o: { data: Float32Array.from({ length: ro.count }, (_, i) => ro.data[i * 4 + 3]!), components: 1, count: ro.count }, c: { data: Float32Array.from({ length: rc.count }, (_, i) => rc.data[i * 4 + 3]!), components: 1, count: rc.count }, tolerance: 0.5, oHand: 2, cHand: 0 });
@@ -351,7 +351,9 @@ function attributeError(s: Spec, u: number, v: number, sample: (r: Read | Float6
   if (s.kind === 'normal' || s.kind === 'tangent') {
     if (s.oHand === 2) return Math.sign(sample(s.o, u, 0)) === Math.sign(sample(s.c, v, 0)) ? 0 : 1;
     // atan2(|cross|, dot) instead of acos(dot): acos amplifies the rounding of two identical float32 unit vectors to about 3.5e-4 rad.
-    const ax = sample(s.o, u, 0), ay = sample(s.o, u, 1), az = sample(s.o, u, 2), bx = sample(s.c, v, 0), by = sample(s.c, v, 1), bz = sample(s.c, v, 2);
+    const ax = sample(s.o, u, 0), ay = sample(s.o, u, 1), az = sample(s.o, u, 2);
+    let bx = sample(s.c, v, 0), by = sample(s.c, v, 1), bz = sample(s.c, v, 2);
+    if (s.mayFlip && ax * bx + ay * by + az * bz < 0) { bx = -bx; by = -by; bz = -bz; } // exactly the turned normal: compared as the original
     const la = Math.hypot(ax, ay, az), lb = Math.hypot(bx, by, bz);
     if (la < 0.5 || lb < 0.5) return la < 0.5 && lb < 0.5 ? 0 : Math.PI; // a zero direction (degenerate) only matches another zero direction
     const cross = Math.hypot(ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx);

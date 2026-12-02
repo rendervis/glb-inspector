@@ -140,7 +140,7 @@ export interface TransformReport {
   placement?: PlacementOptions | null;
   /** The primitives whose TEXCOORD data was rewritten; split is true when a shared accessor was copied first. tangentRewritten is true when the primitive's TANGENT values were changed (false when absent or left byte-identical). Absent or empty without UV edits. */
   /** Primitives whose flipped triangles were turned (original indices). */
-  oriented?: Array<{ mesh: number; primitive: number; flipped: number }>;
+  oriented?: Array<{ mesh: number; primitive: number; flipped: number; /** Vertices whose normal was turned with an inside-out part. */ normalsNegated?: number }>;
   uvEdited?: Array<{ mesh: number; primitive: number; uvSet: number; split: boolean; tangentRewritten?: boolean }>;
   /** Present when the simplifier ran (even when it changed nothing). */
   simplified?: SimplifyReport | null;

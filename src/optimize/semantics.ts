@@ -42,6 +42,8 @@ export interface ExpectedGeometry {
   toleranceM: number;
   /** 'simplified' and also compressed: how far a kept vertex may move (the quantization step). Absent: kept vertices must be unchanged. */
   vertexToleranceM?: number;
+  /** Faces turned (orientFaces): a copy normal may also be the exact negation of the original one. */
+  normalsMayFlip?: boolean;
 }
 /** One primitive whose TEXCOORD_n was rewritten by a UV edit (Requirement 7.13). */
 export interface ExpectedUvEdit {
@@ -560,7 +562,7 @@ export function compareSemantics(original: GlbSide, optimized: GlbSide, expected
     const uvMaps = (uvByKey.get(`${o.mesh}/${o.k}`) ?? []).map((e) => ({ uvSet: e.uvSet, matrix: e.matrix }));
     const listedTangent = tangentByKey.get(`${o.mesh}/${o.k}`)?.[0];
     const tangentMap = listedTangent ? { matrix: listedTangent.matrix, uvSet: listedTangent.uvSet } : undefined;
-    const result = compareCompressedPrimitive({ side: original, prim: o.prim, world: wantWorld[ia]! }, { side: B.side, prim: x.prim, world: copyWorld }, scaled, bits, simplified ? (vertexTol === undefined ? {} : { vertexToleranceM: vertexTol }) : undefined, uvMaps, tangentMap);
+    const result = compareCompressedPrimitive({ side: original, prim: o.prim, world: wantWorld[ia]! }, { side: B.side, prim: x.prim, world: copyWorld }, scaled, bits, simplified ? { ...(vertexTol === undefined ? {} : { vertexToleranceM: vertexTol }), ...(listed.normalsMayFlip ? { normalsMayFlip: true } : {}) } : undefined, uvMaps, tangentMap);
     if (result.kind === 'unreadable') A.unreadable.push(`${o.path}: ${result.message}`);
     else if (result.kind === 'changed') compressedChanged.push(`${o.path}: ${result.message}`);
     else compressedStats.push({ key: `${o.mesh}/${o.k}`, kind: listed.kind, stats: result.stats });

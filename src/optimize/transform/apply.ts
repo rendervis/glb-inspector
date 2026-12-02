@@ -310,34 +310,80 @@ function textureSlots(value: unknown, path: string, out: Array<{ slot: string; t
  * changes, so the surface and its lighting are unchanged and the triangle becomes visible from the side its normals face.
  * Indexed triangle lists with NORMAL only; a primitive whose index accessor is shared gets its own copy.
  */
-export function orientFaces(doc: Document): Array<{ mesh: number; primitive: number; flipped: number }> {
-  const out: Array<{ mesh: number; primitive: number; flipped: number }> = [];
+export function orientFaces(doc: Document): Array<{ mesh: number; primitive: number; flipped: number; normalsNegated?: number }> {
+  const out: Array<{ mesh: number; primitive: number; flipped: number; normalsNegated?: number }> = [];
   doc.getRoot().listMeshes().forEach((mesh, mi) => mesh.listPrimitives().forEach((prim, pi) => {
     const idx = prim.getIndices(), pos = prim.getAttribute('POSITION'), nrm = prim.getAttribute('NORMAL');
     if (!idx || !pos || !nrm || prim.getMode() !== 4) return;
     const src = idx.getArray();
     if (!src) return;
     const a = new Uint32Array(src.length); for (let i = 0; i < src.length; i++) a[i] = src[i]!;
-    const p = [0, 0, 0], q = [0, 0, 0], r = [0, 0, 0], n = [0, 0, 0], t: number[] = [];
-    let flipped = 0;
-    for (let i = 0; i + 2 < a.length; i += 3) {
-      pos.getElement(a[i]!, p); pos.getElement(a[i + 1]!, q); pos.getElement(a[i + 2]!, r);
-      const ux = q[0]! - p[0]!, uy = q[1]! - p[1]!, uz = q[2]! - p[2]!, vx = r[0]! - p[0]!, vy = r[1]! - p[1]!, vz = r[2]! - p[2]!;
-      const fx = uy * vz - uz * vy, fy = uz * vx - ux * vz, fz = ux * vy - uy * vx;
-      const fl = Math.hypot(fx, fy, fz);
-      if (!(fl > 0)) continue;
-      n[0] = 0; n[1] = 0; n[2] = 0;
-      for (let k = 0; k < 3; k++) { nrm.getElement(a[i + k]!, t); n[0] += t[0]!; n[1] += t[1]!; n[2] += t[2]!; }
-      const nl = Math.hypot(n[0]!, n[1]!, n[2]!);
-      if (!(nl > 0)) continue;
-      // clearly against its normals (more than ~100 degrees), so curved or creased surfaces are never touched by accident
-      if ((fx * n[0]! + fy * n[1]! + fz * n[2]!) / (fl * nl) < -0.17) { const b = a[i + 1]!; a[i + 1] = a[i + 2]!; a[i + 2] = b; flipped++; }
+    // 1. weld vertices by position, so triangles that share an edge across a seam or hard edge are neighbours
+    const vc = pos.getCount(), w = new Int32Array(vc), at = new Map<string, number>(), e: number[] = [];
+    for (let v = 0; v < vc; v++) { pos.getElement(v, e); const k = `${e[0]},${e[1]},${e[2]}`; const f = at.get(k); if (f === undefined) { at.set(k, v); w[v] = v; } else w[v] = f; }
+    const nt = Math.floor(a.length / 3);
+    // 2. directed edges -> triangle; a neighbour that walks the shared edge in the SAME direction has the opposite winding
+    const edges = new Map<string, number[]>();
+    const key = (x: number, y: number) => (x < y ? `${x}_${y}` : `${y}_${x}`);
+    for (let t = 0; t < nt; t++) for (let k = 0; k < 3; k++) { const x = w[a[t * 3 + k]!]!, y = w[a[t * 3 + (k + 1) % 3]!]!; if (x === y) continue; const kk = key(x, y); (edges.get(kk) ?? edges.set(kk, []).get(kk)!).push(t); }
+    const dir = (t: number, x: number, y: number) => { for (let k = 0; k < 3; k++) { if (w[a[t * 3 + k]!] === x && w[a[t * 3 + (k + 1) % 3]!] === y) return 1; if (w[a[t * 3 + k]!] === y && w[a[t * 3 + (k + 1) % 3]!] === x) return -1; } return 0; };
+    const flip = new Int8Array(nt), seen = new Uint8Array(nt), comp = new Int32Array(nt).fill(-1);
+    const comps: number[][] = [];
+    for (let s = 0; s < nt; s++) {
+      if (seen[s]) continue;
+      const list: number[] = [], stack = [s];
+      seen[s] = 1;
+      while (stack.length) {
+        const t = stack.pop()!; list.push(t); comp[t] = comps.length;
+        for (let k = 0; k < 3; k++) {
+          const x = w[a[t * 3 + k]!]!, y = w[a[t * 3 + (k + 1) % 3]!]!;
+          const shared = edges.get(key(x, y));
+          if (!shared || shared.length !== 2) continue; // only manifold edges decide
+          const o = shared[0] === t ? shared[1]! : shared[0]!;
+          if (seen[o]) continue;
+          // t walks x->y (as finally oriented); o must walk y->x
+          const tDir = flip[t] ? -1 : 1, oDir = dir(o, x, y);
+          flip[o] = (oDir === tDir ? 1 : 0) as 0 | 1;
+          seen[o] = 1; stack.push(o);
+        }
+      }
+      comps.push(list);
     }
-    if (flipped === 0) return;
+    // 3. per part, keep the orientation its normals (or, without a clear vote, its enclosed volume) agree with
+    const p = [0, 0, 0], q = [0, 0, 0], r = [0, 0, 0], tt: number[] = [];
+    const negate = new Set<number>(); // vertices whose normal turns with an inside-out part
+    const hasTangent = !!prim.getAttribute('TANGENT');
+    for (const list of comps) {
+      let vote = 0, vol = 0;
+      const closed = list.every((t) => [0, 1, 2].every((k) => (edges.get(key(w[a[t * 3 + k]!]!, w[a[t * 3 + (k + 1) % 3]!]!))?.length ?? 0) === 2));
+      for (const t of list) {
+        const i0 = a[t * 3]!, i1 = flip[t] ? a[t * 3 + 2]! : a[t * 3 + 1]!, i2 = flip[t] ? a[t * 3 + 1]! : a[t * 3 + 2]!;
+        pos.getElement(i0, p); pos.getElement(i1, q); pos.getElement(i2, r);
+        const fx = (q[1]! - p[1]!) * (r[2]! - p[2]!) - (q[2]! - p[2]!) * (r[1]! - p[1]!), fy = (q[2]! - p[2]!) * (r[0]! - p[0]!) - (q[0]! - p[0]!) * (r[2]! - p[2]!), fz = (q[0]! - p[0]!) * (r[1]! - p[1]!) - (q[1]! - p[1]!) * (r[0]! - p[0]!);
+        vol += p[0]! * (q[1]! * r[2]! - q[2]! * r[1]!) - p[1]! * (q[0]! * r[2]! - q[2]! * r[0]!) + p[2]! * (q[0]! * r[1]! - q[1]! * r[0]!);
+        let nx = 0, ny = 0, nz = 0;
+        for (const v of [i0, i1, i2]) { nrm.getElement(v, tt); nx += tt[0]!; ny += tt[1]!; nz += tt[2]!; }
+        vote += Math.sign(fx * nx + fy * ny + fz * nz);
+      }
+      // a closed part encloses a volume: negative means it is inside out, whatever its normals say (they were exported with it)
+      const reverse = closed ? vol < 0 : Math.abs(vote) > list.length * 0.2 ? vote < 0 : vol < 0;
+      if (reverse) for (const t of list) flip[t] = (flip[t] ? 0 : 1) as 0 | 1;
+      // the normals agreed with the inside-out winding: they turn too, so the light falls on the outside (not with TANGENT: left alone)
+      if (reverse && closed && vote > 0 && !hasTangent) for (const t of list) for (let k = 0; k < 3; k++) negate.add(a[t * 3 + k]!);
+    }
+    if (negate.size > 0) {
+      const src = nrm.getArray()!, out = new Float32Array(src.length), c = nrm.getElementSize();
+      for (let i = 0; i < src.length; i++) out[i] = src[i]!;
+      for (const v of negate) for (let k = 0; k < 3; k++) out[v * c + k] = -out[v * c + k]!;
+      prim.setAttribute('NORMAL', doc.createAccessor().setType(nrm.getType()).setArray(out).setBuffer(nrm.getBuffer()));
+    }
+    let flipped = 0;
+    for (let t = 0; t < nt; t++) if (flip[t]) { const b = a[t * 3 + 1]!; a[t * 3 + 1] = a[t * 3 + 2]!; a[t * 3 + 2] = b; flipped++; }
+    if (flipped === 0 && negate.size === 0) return;
     const max = a.reduce((m, v) => (v > m ? v : m), 0);
     const arr = max < 65536 ? Uint16Array.from(a) : a;
     prim.setIndices(doc.createAccessor().setType('SCALAR').setArray(arr).setBuffer(idx.getBuffer()));
-    out.push({ mesh: mi, primitive: pi, flipped });
+    out.push({ mesh: mi, primitive: pi, flipped, ...(negate.size > 0 ? { normalsNegated: negate.size } : {}) });
   }));
   return out;
 }

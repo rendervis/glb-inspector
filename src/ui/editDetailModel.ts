@@ -8,7 +8,7 @@ import { tagsMatch, type PreviewTag } from '../optimize/previewTag';
 export const EDIT_PREVIEW_LABEL = 'Edit preview, not verified';
 export const EDIT_DOWNLOAD_WHY = 'Leave Edit mode (Apply or Discard) before downloading.';
 export const EDIT_NEEDS_3D = 'Edit mode needs the 3D preview.';
-export const EDIT_ABOVE_LIMIT = 'Above the limit \u2014 Apply would not keep this part\u2019s change';
+export const EDIT_ABOVE_LIMIT = 'Above the shape-change limit: Apply keeps it because you chose it, and the copy is verified against this measured change';
 export const EDIT_MIN_RATIO = 0.05;
 /** The viewer label: the copy on screen is the unverified Edit preview while Edit mode is open. */
 export const viewerLabelText = (showingCopy: boolean, editOpen: boolean): string => (showingCopy ? (editOpen ? EDIT_PREVIEW_LABEL : 'Showing: Optimized copy') : 'Showing: Original');

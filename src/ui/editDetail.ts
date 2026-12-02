@@ -741,8 +741,7 @@ export function renderEditorPanel(s: EditorPanelState, cb: EditPanelCallbacks): 
     b.addEventListener('click', () => cb.onEditTool?.(id));
     return b;
   };
-  body.append(el('div', { class: 'editor-tools', id: 'editor-tools', role: 'group', 'aria-label': 'Edit tool' },
-    toolButton('triangles', 'Reduce triangles', !pivotTool && section === 'geometry'), toolButton('uv', 'UV mapping', !pivotTool && section === 'uv'), toolButton('pivot', 'Pivot', pivotTool)));
+  void toolButton; // the section follows the view-mode bar above the viewer (Material / Wireframe / Normals / UV checker / Pivot)
   if (pivotTool) {
     body.append(el('h3', { class: 'editor-panel__section', id: 'editor-section', 'data-section': 'pivot' }, 'Pivot and placement'));
     body.append(s.pivot ? renderPivotPanel(s.pivot, cb, true) : el('p', { class: 'opt-note', id: 'editor-pivot' }, 'This model gives no pivot controls (it needs measured bounds and a default scene).'));
@@ -920,7 +919,7 @@ export function createEditorDock(cb: EditPanelCallbacks, hostEl?: HTMLElement | 
     opener: () => opener,
     render,
     patch(v) { const root = dock(); if (open && root) patchEditPanel(root, v, uvState); },
-    setViewMode(m, v) { if (m !== mode) tool = null; mode = m; render(v); },
+    setViewMode(m, v) { tool = null; mode = m; render(v); },
     setTool(t, v) { tool = t; render(v); },
     tool: () => tool,
     setTarget(selection, v, confirmWhole = false) {

@@ -478,7 +478,7 @@ describe('the editor dock', () => {
     dock.setViewMode('normals', view);
     expect(root.querySelector('#editor-normals-note')!.textContent).toBe(EDIT_NO_NORMAL_REPAIR);
     const body = root.querySelector('.editor-panel__body')!;
-    expect([...body.querySelectorAll('button, input')].every((b) => b.id.startsWith('edit-tool-'))).toBe(true); // only the tool row
+    expect(body.querySelectorAll('button, input')).toHaveLength(0);
     expect(root.querySelector('.editor-panel__footer')!.querySelectorAll('button')).toHaveLength(2);
   });
 

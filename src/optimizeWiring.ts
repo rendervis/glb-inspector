@@ -901,10 +901,13 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
   /** The view mode changed: the editor shows that mode's section and keeps every unapplied change. */
   function setViewMode(mode: ViewMode): void {
     shownMode = mode;
+    edit.pivotShow(false); // a view mode replaces the Pivot tool
     edit.setMode(mode);
     if (dock.isOpen()) { dock.setViewMode(mode, edit.view()); pushUv(); }
     render();
   }
 
-  return { session, render, revealResize, currentCopy, copyForReport, setViewMode, previewForInspector, subscribePreviewNumbers };
+  /** The Pivot button of the view-mode bar: opens the editor if needed and shows the Pivot tool. */
+  function showPivot(): void { void revealPivot(); }
+  return { session, render, revealResize, showPivot, currentCopy, copyForReport, setViewMode, previewForInspector, subscribePreviewNumbers };
 }

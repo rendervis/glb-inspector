@@ -201,6 +201,7 @@ export class Viewer implements ModelDisplay {
   // ---- view modes, bounds, selection ------------------------------------------------------------------------------------
   setViewMode(mode: ViewMode): void {
     this.diagnostics.apply(mode);
+    this.selection.setWireframe(mode === 'wireframe');
   }
 
   get viewMode(): ViewMode {

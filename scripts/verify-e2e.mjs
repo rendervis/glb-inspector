@@ -749,7 +749,7 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: Number(process.env.VERIFY
   await click('#opt-edit-detail');
   await until(async () => (await editPhaseNow()) === 'active', 'Edit tab opens for the pivot', 30000);
   await sleep(500);
-  await click('#edit-tool-pivot'); // Pivot is its own tool in the Edit tab (its group opens with it)
+  await click('#view-pivot'); // Pivot is a button of the view-mode bar (its group opens with it)
   await sleep(300);
   check('Placement: Keep original is the default pivot anchor', (await evalJs("document.getElementById('pivot-anchor-keep')?.checked === true")) === true);
   await click('#pivot-anchor-floor');

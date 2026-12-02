@@ -499,7 +499,7 @@ describe('version rules: Original -> Create copy -> edit on the copy -> Optimize
     // edit on the copy: pivot "Floor" (puts the lowest point on Y = 0) and Apply
     expect.soft(label()).toBe('Optimize');
     await t.open();
-    q<HTMLButtonElement>('edit-tool-pivot')!.click(); // Pivot is its own tool in the Edit tab
+    t.wiring.showPivot(); // the Pivot button of the view-mode bar
     await flush();
     const floor = q<HTMLInputElement>('pivot-anchor-floor')!;
     floor.checked = true;

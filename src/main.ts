@@ -183,6 +183,11 @@ function renderModeButtons(): void {
     button.addEventListener('click', () => setMode(mode.id));
     group.append(button);
   }
+  // Pivot sits with the view modes: it opens the editor (if needed) on the Pivot tool; any view mode leaves it again.
+  // A toggle next to the view modes (they stay as they are): pressed while the editor shows the Pivot tool (see renderControls).
+  const pivot = el('button', { type: 'button', class: 'view-mode', id: 'view-pivot', 'aria-pressed': 'false', disabled: true }, 'Pivot');
+  pivot.addEventListener('click', () => { optimize?.showPivot(); window.setTimeout(refresh, 0); });
+  group.append(pivot);
   group.addEventListener('keydown', (event) => {
     const index = VIEW_MODES.findIndex((m) => m.id === viewer?.viewMode);
     const next = event.key === 'ArrowRight' ? index + 1 : event.key === 'ArrowLeft' ? index - 1 : null;
@@ -196,7 +201,7 @@ function setMode(mode: ViewMode, focus = false): void {
   if (!viewer || !previewAvailable()) return;
   viewer.setViewMode(mode);
   appStore.getState().setViewMode(mode);
-  for (const button of byId('view-modes').querySelectorAll<HTMLButtonElement>('.view-mode')) {
+  for (const button of byId('view-modes').querySelectorAll<HTMLButtonElement>('.view-mode[data-mode]')) {
     const active = button.dataset.mode === mode;
     button.setAttribute('aria-checked', String(active));
     button.tabIndex = active ? 0 : -1;
@@ -209,6 +214,8 @@ function setMode(mode: ViewMode, focus = false): void {
 function renderControls(): void {
   const ready = previewAvailable();
   for (const button of byId('view-modes').querySelectorAll<HTMLButtonElement>('.view-mode')) button.disabled = !ready;
+  const pivotButton = document.getElementById('view-pivot');
+  if (pivotButton) { (pivotButton as HTMLButtonElement).disabled = !ready; pivotButton.setAttribute('aria-pressed', String(!!document.querySelector('#panel-edit #pivot-details'))); }
   frameModelButton.disabled = !ready;
   const hasSelection = selection.get() !== null;
   frameSelectionButton.disabled = !ready || !viewer?.hasHighlight;

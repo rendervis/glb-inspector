@@ -583,7 +583,7 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 20 * 60 * 1000, body: asy
   const openEditor = async () => {
     await click('#opt-edit-detail');
     await until(async () => (await editPhase()) === 'active', 'edit mode active', 30000);
-    await click('#edit-tool-pivot'); // Pivot is its own tool in the Edit tab (its group opens with it)
+    await click('#view-pivot'); // Pivot is a button of the view-mode bar (its group opens with it)
     await sleep(400);
   };
   const leaveEditor = async () => { await click('#edit-discard'); await until(async () => (await editPhase()) === 'off', 'edit mode closed', 15000); await sleep(400); };

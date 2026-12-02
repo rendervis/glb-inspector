@@ -13,6 +13,8 @@ export class SelectionOverlay {
     color: VIOLET, transparent: true, opacity: 0.5, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
   });
   private pairs: Array<{ source: Object3D; overlay: Mesh }> = [];
+  /** Wireframe view: the highlight is drawn as violet edges, so the triangles of the selected part (and their reduction) stay visible. */
+  setWireframe(on: boolean): void { this.fill.wireframe = on; this.fill.opacity = on ? 0.9 : 0.5; this.fill.needsUpdate = true; }
   private box: Box3Helper | null = null;
 
   /** Replace the highlight. Returns the world bounds of the selection (null when nothing measurable is selected). */

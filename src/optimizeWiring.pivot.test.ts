@@ -102,7 +102,7 @@ async function mount(opts: { bounds?: Bounds | null; json?: Record<string, unkno
   const marker = vi.fn();
   const wiring = setupOptimize({ controller: c.controller as unknown as InspectorController, analysis, budgets: () => DEFAULT_BUDGETS, inspector, toast: vi.fn(), onVariantChange: vi.fn(), viewMode: () => 'material', simplifyRunner: runner, originMarker: marker });
   const start = vi.spyOn(wiring.session, 'start').mockReturnValue({ started: true } as never);
-  const open = async () => { q<HTMLButtonElement>('opt-edit-detail')!.click(); await flush(); q<HTMLButtonElement>('edit-tool-pivot')!.click(); await flush(); };
+  const open = async () => { q<HTMLButtonElement>('opt-edit-detail')!.click(); await flush(); wiring.showPivot(); await flush(); };
   const pick = (id: string) => { const r = q<HTMLInputElement>(id)!; r.checked = true; r.dispatchEvent(new Event('change', { bubbles: true })); };
   const type = (id: string, value: string) => { const i = q<HTMLInputElement>(id)!; i.value = value; i.dispatchEvent(new Event('input', { bubbles: true })); };
   return { ...c, marker, start, open, pick, type, wiring };

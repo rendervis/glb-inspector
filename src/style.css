@@ -250,7 +250,7 @@ button, input { font: inherit; color: inherit; }
 .finding--info { border-left-color: var(--info-line); background: var(--info-bg); }
 .finding--related { box-shadow: 0 0 0 2px var(--violet); }
 .finding__head { display: flex; align-items: center; gap: .55rem; padding: .6rem .7rem .2rem; }
-.finding__title { flex: 1; font-weight: 700; }
+.finding__title { flex: 1; min-width: 0; font-weight: 700; overflow-wrap: anywhere; }
 .finding__rows { display: flex; flex-direction: column; gap: .3rem; padding: .2rem .7rem .4rem; }
 .finding__row { display: grid; grid-template-columns: 5.2rem 1fr; gap: .5rem; align-items: baseline; }
 .finding__row dt { font-size: .74rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }

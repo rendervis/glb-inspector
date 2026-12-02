@@ -478,7 +478,7 @@ describe('the editor dock', () => {
     dock.setViewMode('normals', view);
     expect(root.querySelector('#editor-normals-note')!.textContent).toBe(EDIT_NO_NORMAL_REPAIR);
     const body = root.querySelector('.editor-panel__body')!;
-    expect(body.querySelectorAll('button, input')).toHaveLength(0);
+    expect([...body.querySelectorAll('button, input')].every((b) => b.id.startsWith('edit-tool-'))).toBe(true); // only the tool row
     expect(root.querySelector('.editor-panel__footer')!.querySelectorAll('button')).toHaveLength(2);
   });
 
@@ -514,8 +514,11 @@ describe('the editor dock', () => {
 
   it('keeps the pivot placeholder for task 14.5 and the UV container for task 12.7', () => {
     const el = renderEditorPanel({ view, mode: 'uv', target: { key: 'model', name: 'Whole model', reason: null, canConfirmWhole: false }, pending: 0 }, {});
-    expect(el.querySelector('#editor-pivot')).not.toBeNull();
+    expect(el.querySelector('#editor-pivot')).toBeNull(); // Pivot is its own tool, not part of the UV section
     expect(el.querySelector('#editor-uv')).not.toBeNull();
+    const pivot = renderEditorPanel({ view, mode: 'uv', target: { key: 'model', name: 'Whole model', reason: null, canConfirmWhole: false }, pending: 0, tool: 'pivot' }, {});
+    expect(pivot.querySelector('#editor-pivot')).not.toBeNull();
+    expect(pivot.querySelector('#editor-uv')).toBeNull();
   });
 });
 
@@ -567,7 +570,7 @@ describe('Auto-match texture scale in the editor (Requirements 14.1, 14.3, 14.5,
     await t.edit.enter();
     t.edit.setMode('uv');
     t.edit.uvAutoMatch();
-    expect(t.uvAutoMatch).toHaveBeenCalledWith(0);
+    expect(t.uvAutoMatch).toHaveBeenCalledWith(0, null); // the selected part, matched to the median (no reference part chosen)
     expect(t.updates).toEqual([[2, 3], [4, 4]]);
     expect(t.edit.uvView()!.transform).toMatchObject({ scaleU: 2, scaleV: 3 });
     expect(t.edit.uvView()!.match?.result).toBe(MATCH);
@@ -620,7 +623,8 @@ describe('Auto-match texture scale in the editor (Requirements 14.1, 14.3, 14.5,
       await t.edit.enter();
       t.edit.setMode('uv');
       t.edit.uvAutoMatch();
-      expect(t.toast).toHaveBeenCalledWith(UV_AUTO_MATCH_NONE);
+      // no result at all: the generic sentence; a result with no changed part: the reason, in words
+      expect(t.toast).toHaveBeenCalledWith(m === 'absent' || m === null ? UV_AUTO_MATCH_NONE : expect.stringMatching(/nothing to match this part to|unchanged|already at/));
       expect(t.edit.pending()).toBe(0);
       expect(t.updates).toEqual([]);
     }

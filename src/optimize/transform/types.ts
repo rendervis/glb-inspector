@@ -50,7 +50,7 @@ export interface SimplifyContext {
   /** Triangles drawn by everything that cannot be simplified (skipped meshes, other modes). */
   fixedTriangles: number;
 }
-export interface SimplifiedPart { mesh: number; primitive: number; fromTriangles: number; toTriangles: number; deviationM: number }
+export interface SimplifiedPart { mesh: number; primitive: number; fromTriangles: number; toTriangles: number; deviationM: number; /** Set by an Edit-mode ratio the user chose: applied as asked, even above the shape-change limit. */ explicit?: boolean }
 export interface SimplifySkipped { mesh: number; reason: string }
 /** What the simplifier did, for the report and the "What was done" lines. Shape-change values are in metres of the ORIGINAL scene. */
 export interface SimplifyReport {

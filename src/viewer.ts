@@ -1,6 +1,8 @@
 import {
   ACESFilmicToneMapping,
   Box3,
+  Raycaster,
+  Vector2,
   DirectionalLight,
   HemisphereLight,
   PerspectiveCamera,
@@ -215,6 +217,23 @@ export class Viewer implements ModelDisplay {
     this.dimensionMode = mode;
     this.dimensions.setMode(mode);
   }
+  private raycaster: Raycaster | null = null;
+  /** The nearest visible object of `objects` under the screen point (client pixels), or null. */
+  pickAt(clientX: number, clientY: number, objects: readonly Object3D[]): Object3D | null {
+    if (this.disposed || objects.length === 0) return null;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return null;
+    const ndc = new Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+    this.raycaster ??= new Raycaster();
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const visible = (o: Object3D) => { for (let p: Object3D | null = o; p; p = p.parent) if (!p.visible) return false; return true; };
+    return this.raycaster.intersectObjects(objects as Object3D[], false).find((h) => visible(h.object))?.object ?? null;
+  }
+  /** Crosshair while the next click picks a part (Match to a part). */
+  setPickCursor(on: boolean): void {
+    if (!this.disposed) this.renderer.domElement.style.cursor = on ? 'crosshair' : '';
+  }
+
   /** Highlight these objects (an empty list clears the highlight). */
   highlight(objects: Object3D[]): void {
     this.selectionBounds = objects.length > 0 ? this.selection.set(objects) : (this.selection.clear(), null);

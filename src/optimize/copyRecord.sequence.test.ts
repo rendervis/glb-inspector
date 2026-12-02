@@ -253,6 +253,7 @@ async function mount(budgets: Partial<Budgets>, mode: 'uv' | 'material' | 'wiref
   simplifier ??= (await loadMeshopt()).MeshoptSimplifier as unknown as MeshoptSimplifierLike;
   document.body.innerHTML = new DOMParser().parseFromString(indexHtml, 'text/html').body.innerHTML;
   (document.getElementById('optimize-strip') as HTMLElement).scrollIntoView = vi.fn();
+  window.confirm = vi.fn(() => true); // "Create again" over a copy with hand edits asks first; the user agrees
   const original = makeGlb();
   const originalBefore = original.slice(0);
   const measurements: Measurements = await measureGlb(original, { validate: runKhronosValidator });
@@ -373,6 +374,26 @@ describe('the editor Apply applies only the edits; Budgets apply on "Optimize"',
   }, 240_000);
 });
 
+describe('a failed Apply keeps the edits', () => {
+  it('the run fails: the editor opens again with the same edit pending, and says why', async () => {
+    const t = await mount({ maxTextureDimension: 8192 }, 'wireframe');
+    await t.open();
+    const s = q<HTMLInputElement>('edit-ratio')!; s.value = '50'; s.dispatchEvent(new Event('input'));
+    control.failNextTransform = true;
+    const applied = await t.apply();
+    expect(applied.state?.status, 'no verified copy came out of the failing run').not.toBe('done');
+    expect(t.wiring.session.currentResult(), 'no verified copy is kept').toBeNull();
+    await until(() => q('tab-edit') !== null, 'the editor to open again', 30_000);
+    await flush(50);
+    expect(q('editor-pending')!.textContent).toBe('2 parts have unapplied changes'); // the whole-model 50 % on both parts, as before Apply
+    expect(t.toast.mock.calls.flat().some((m) => typeof m === 'string' && /Your edits are kept in the editor/.test(m))).toBe(true);
+    // Apply again (no failure now): the same reduction becomes the copy
+    const again = await t.apply();
+    expect(again.state?.status).toBe('done');
+    expect(Math.abs(readGlb(t.copy()!).triangles - 512)).toBeLessThanOrEqual(32);
+  }, 240_000);
+});
+
 describe('explicit edits work with cleanup switched off', () => {
   it('dedup, prune and texture encoding OFF: Reduce triangles 50 % -> Apply makes a verified copy (not "refused")', async () => {
     const t = await mount({ maxTextureDimension: 8192 }, 'wireframe');
@@ -449,6 +470,7 @@ describe('version rules: Original -> Create copy -> edit on the copy -> Optimize
     expect.soft(label()).toBe('Create optimized copy');
     expect.soft(stripText(), 'R17.4').toContain(REPLACES);
     const again = await t.press('opt-preview');
+    expect.soft(window.confirm, 'the copy has a hand UV edit: replacing it is confirmed first').toHaveBeenCalledWith(expect.stringMatching(/UV mapping on 1 part/));
     expect.soft(same(t.startedBytes(again.before), t.original), 'R17.3: Create starts from the Original').toBe(true);
     expect.soft(t.start.mock.calls[again.before]![0].uvEdits ?? [], 'R17.3: no operation that only the copy contains (the UV edit)').toEqual([]);
     expect.soft(again.state?.status).toBe('done');
@@ -477,6 +499,8 @@ describe('version rules: Original -> Create copy -> edit on the copy -> Optimize
     // edit on the copy: pivot "Floor" (puts the lowest point on Y = 0) and Apply
     expect.soft(label()).toBe('Optimize');
     await t.open();
+    q<HTMLButtonElement>('edit-tool-pivot')!.click(); // Pivot is its own tool in the Edit tab
+    await flush();
     const floor = q<HTMLInputElement>('pivot-anchor-floor')!;
     floor.checked = true;
     floor.dispatchEvent(new Event('change', { bubbles: true }));

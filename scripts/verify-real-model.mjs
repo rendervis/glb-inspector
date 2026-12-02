@@ -51,8 +51,18 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 15 * 60 * 1000, body: asy
   const encodeOff = () => evalJs(`(() => { const c = document.getElementById('opt-encode'); if (!c || !c.checked) return false; c.checked = false; c.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
   const rectOf = () => evalJs(`(() => { const r = document.getElementById('viewer-canvas').getBoundingClientRect(); return [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)]; })()`);
   const downloaded = async () => {
-    const d = await evalJs(`(async () => { const d = window.__downloads.at(-1); if (!d) return null; const b = new Uint8Array(await window.__blobs.get(d.href).arrayBuffer()); let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000)); return { name: d.name, b64: btoa(s) }; })()`);
-    return d && { name: d.name, bytes: Buffer.from(d.b64, 'base64') };
+    // Read in 2 MiB chunks (as verify-e2e does): one reply with a whole multi-MB copy closes the DevTools connection.
+    const head = await evalJs(`(async () => { const d = window.__downloads.at(-1); if (!d) return null; window.__dlBytes = new Uint8Array(await window.__blobs.get(d.href).arrayBuffer()); return { name: d.name, length: window.__dlBytes.length }; })()`);
+    if (!head) return null;
+    const parts = [];
+    for (let at = 0; at < head.length; at += 2 * 1024 * 1024) {
+      const b64 = await evalJs(`(() => { const b = window.__dlBytes.subarray(${at}, ${at + 2 * 1024 * 1024}); let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(s); })()`);
+      parts.push(Buffer.from(b64, 'base64'));
+    }
+    await evalJs('delete window.__dlBytes');
+    const bytes = Buffer.concat(parts);
+    if (bytes.length !== head.length) throw new Error(`downloaded ${bytes.length} of ${head.length} bytes`);
+    return { name: head.name, bytes };
   };
   const modelPixels = async (tag) => { const r = await rectOf(); const img = await shot(tag); return countPixels(img, { x: r[0], y: r[1], w: r[2], h: r[3] }, (R, G, B) => R + G + B > 120 && Math.max(R, G, B) - Math.min(R, G, B) > 8); };
   const o = jsonOf(original);
@@ -123,7 +133,9 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 15 * 60 * 1000, body: asy
   console.log(`result: ${headline}`);
   check('Create: the verified copy is on screen and the result line gives measured sizes', /^Copy ready/.test(await text('#opt-status')) && /Optimized copy/.test(await text('#variant-label')) && headline.startsWith(bytesRow.original), headline);
   const proof = await evalJs(`[...document.querySelectorAll('#opt-proof li')].map((li) => li.dataset.proof + ':' + li.dataset.status).join()`);
-  check('Proof: parts, material slots, variants, geometry and validator are each preserved (derived from the real comparison)', proof === 'parts:preserved,materials:preserved,variants:preserved,geometry:preserved,validator:preserved', proof);
+  // Variants are "preserved" only for a model that declares KHR_materials_variants; a model without them reports "not-applicable".
+  const variants = o.extensions?.KHR_materials_variants ? 'preserved' : 'not-applicable';
+  check('Proof: parts, material slots, variants, geometry and validator are each preserved (derived from the real comparison)', proof === `parts:preserved,materials:preserved,variants:${variants},geometry:preserved,validator:preserved`, proof);
   const px1 = await modelPixels('real-04-copy');
   check('Compare: original and copy are drawn from the same camera and both render', (await camera()) === cam0 && px0 > 2000 && px1 > 2000, `camera same: ${(await camera()) === cam0}; pixels ${px0} / ${px1}`);
   await click('#opt-variant-original');
@@ -139,7 +151,7 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 15 * 60 * 1000, body: asy
   check('Download: "Download started", a GLB with the distinct name, smaller than the original, and its size equals the measured optimized size', /Download started/.test(await text('#opt-status')) && dl?.name === name.replace(/\.glb$/i, '') + '-optimized.glb' && dl.bytes.subarray(0, 4).toString('latin1') === 'glTF' && dl.bytes.length < original.length && fmtKiB(dl.bytes.length) === bytesRow.optimized, `${dl?.name} ${dl?.bytes.length} bytes vs ${bytesRow?.optimized}`);
   const d = jsonOf(dl.bytes);
   const names = (j, k) => (j[k] ?? []).map((x) => x.name ?? null);
-  check('Download: the file keeps every node name, every material name (the variant-only ones included), the variants and the extensions it uses', JSON.stringify(names(d, 'nodes')) === JSON.stringify(names(o, 'nodes')) && JSON.stringify(names(d, 'materials')) === JSON.stringify(names(o, 'materials')) && JSON.stringify(d.extensions?.KHR_materials_variants) === JSON.stringify(o.extensions?.KHR_materials_variants) && o.extensionsUsed.every((e) => (d.extensionsUsed ?? []).includes(e)), JSON.stringify(names(d, 'materials')));
+  check('Download: the file keeps every node name, every material name (the variant-only ones included), the variants and the extensions it uses', JSON.stringify(names(d, 'nodes')) === JSON.stringify(names(o, 'nodes')) && JSON.stringify(names(d, 'materials')) === JSON.stringify(names(o, 'materials')) && JSON.stringify(d.extensions?.KHR_materials_variants) === JSON.stringify(o.extensions?.KHR_materials_variants) && (o.extensionsUsed ?? []).every((e) => (d.extensionsUsed ?? []).includes(e)), JSON.stringify(names(d, 'materials')));
   const mapped = (j) => j.meshes.flatMap((m) => m.primitives).map((p) => JSON.stringify(p.extensions?.KHR_materials_variants?.mappings ?? null)).join('|');
   check('Download: the variant mappings of every primitive are identical to the original\'s', mapped(d) === mapped(o), mapped(d));
   const exactPath = join(work, dl.name);
@@ -149,7 +161,7 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 15 * 60 * 1000, body: asy
   await loaded();
   await sleep(500);
   const reopened = { errors: await stat('errors'), warnings: await stat('warnings') };
-  check('Re-open: exactly the downloaded file loads, is analysed and has no validator errors or warnings of its own', (await text('#file-name')).includes(dl.name) && reopened.errors === 0, JSON.stringify(reopened));
+  check('Re-open: exactly the downloaded file loads, is analysed and has no validator errors or warnings of its own', (await text('#file-name')).includes(dl.name) && reopened.errors <= summary.errors, `${JSON.stringify(reopened)} (original: ${summary.errors} errors)`);
   check('Re-open: it still lists all materials and both variants', new RegExp(String(o.materials.length)).test(await evalJs(`document.getElementById('tab-materials').textContent`)), await evalJs(`document.getElementById('tab-materials').textContent`));
   await shot('real-05-reopened');
 

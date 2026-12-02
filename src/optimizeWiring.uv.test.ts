@@ -109,7 +109,7 @@ async function mount(opts: { mode?: ViewMode; transform?: boolean; quantized?: b
   const analysis = { getState: () => ({ status: 'done', measurements: { outcomes: {}, metrics: null } }), subscribe: () => () => undefined } as unknown as AnalysisSession;
   const toast = vi.fn();
   const wiring = setupOptimize({ controller: c.controller as unknown as InspectorController, analysis, budgets: () => DEFAULT_BUDGETS, inspector, toast, onVariantChange: vi.fn(), selection, viewMode: () => mode, simplifyRunner: fakeWorker().runner });
-  const start = vi.spyOn(wiring.session, 'start').mockReturnValue({ started: false } as never);
+  const start = vi.spyOn(wiring.session, 'start').mockReturnValue({ started: true } as never);
   const open = async () => { q<HTMLButtonElement>('opt-edit-detail')!.click(); await flush(); };
   const type = (id: string, value: number) => { const i = q<HTMLInputElement>(id)!; i.value = String(value); i.dispatchEvent(new Event('input')); };
   const setMode = (m: ViewMode) => { mode = m; wiring.setViewMode(m); };

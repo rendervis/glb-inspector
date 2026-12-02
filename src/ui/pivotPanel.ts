@@ -12,6 +12,8 @@ export interface PivotPanelCallbacks {
   onPivotCustom?(axis: Axis3, value: number): void;
   onPivotMove?(axis: Axis3, value: number): void;
   onPivotReset?(): void;
+  /** The pivot group was opened or closed: the viewer shows the origin marker (where the pivot is now) while it is open. */
+  onPivotShow?(open: boolean): void;
 }
 
 /** What the pivot panel shows: the state, the bounds of the model (null = not measured) and the unit factor of a chosen unit fix. */
@@ -39,6 +41,21 @@ export function pivotChangeText(view: PivotView): string | null {
   const p = pivotPreview(view.state, view.bounds, view.unitFactor ?? null);
   if (!p.change) return null;
   return p.change.every((n) => Math.abs(n) < 0.0005) ? 'The model does not move.' : `The model moves by ${fmtVec(p.change)} m`;
+}
+
+const m3 = (n: number): string => (Math.round(Math.abs(n) * 1000) / 1000).toFixed(3);
+/**
+ * Where the pivot (the file origin, the point AR places on the floor or wall) is now, relative to the model on screen: its height
+ * against the model's lowest point and its offset from the model's centre in X and Z. Null without measured bounds.
+ */
+export function pivotWhereText(bounds: Bounds | null): string | null {
+  if (!bounds) return null;
+  const [x0, y0, z0] = bounds.min, [x1, , z1] = bounds.max;
+  const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2, tol = 0.0005;
+  const height = Math.abs(y0) <= tol ? 'level with the lowest point' : y0 > 0 ? `${m3(y0)} m below the lowest point` : `${m3(y0)} m above the lowest point`;
+  const off = [Math.abs(cx) > tol ? `${m3(cx)} m ${cx > 0 ? '-X' : '+X'}` : null, Math.abs(cz) > tol ? `${m3(cz)} m ${cz > 0 ? '-Z' : '+Z'}` : null].filter(Boolean);
+  const side = off.length === 0 ? 'centred in X and Z' : `${off.join(' and ')} from the centre`;
+  return `Pivot now: ${height}, ${side}. The axes in the viewer mark it.`;
 }
 
 /** The one-line summary shown while the group is collapsed. */
@@ -79,6 +96,7 @@ export function renderPivotPanel(view: PivotView, cb: PivotPanelCallbacks = {}, 
   const details = el('details', { class: 'editor-pivot__details', id: 'pivot-details', ...(open ? { open: true } : {}) },
     el('summary', { id: 'pivot-summary' }),
     el('p', { class: 'opt-note opt-status--error', id: 'pivot-block', role: 'status', hidden: true }),
+    el('p', { class: 'opt-note editor-pivot__line', id: 'pivot-where' }),
     el('p', { class: 'sr-only', id: 'pivot-scope' }, PIVOT_SCOPE_TEXT),
     el('fieldset', { class: 'editor-pivot__group', id: 'pivot-anchor' }, el('legend', {}, LABEL_SET_PIVOT), el('div', { class: 'editor-pivot__segments' }, ...radios),
       el('p', { class: 'opt-note editor-pivot__line', id: 'pivot-explain' }),
@@ -89,6 +107,7 @@ export function renderPivotPanel(view: PivotView, cb: PivotPanelCallbacks = {}, 
     el('p', { class: 'opt-note opt-status--error', id: 'pivot-error', role: 'alert', hidden: true }),
     reset);
   root.append(details);
+  details.addEventListener('toggle', () => cb.onPivotShow?.(details.open));
 
   AXES.forEach((a, i) => {
     const axis = i as Axis3;
@@ -124,6 +143,8 @@ export function patchPivotPanel(root: ParentNode, view: PivotView): void {
   const change = q('pivot-change');
   if (change) { const t = block ? null : pivotChangeText(view); change.textContent = t ?? ''; change.hidden = t === null; }
   const err = q('pivot-error'); if (err) { err.textContent = s.error ?? ''; err.hidden = s.error === null; }
+  const where = q('pivot-where');
+  if (where) { const t = pivotWhereText(view.bounds); where.textContent = t ?? ''; where.hidden = t === null; }
   const sum = q('pivot-summary');
   if (sum) { sum.textContent = block ? `Pivot: unavailable. ${block}` : pivotSummaryText(view); sum.title = sum.textContent; }
 }

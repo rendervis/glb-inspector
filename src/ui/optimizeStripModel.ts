@@ -96,6 +96,8 @@ export interface StripModel {
   replaceNote: string | null;
   /** Shown next to "Optimize" when Budgets would redo values set by hand in the editor. */
   overrideNote: string | null;
+  /** "Undo last change" is offered. */
+  canUndo: boolean;
   /** The neutral Floor suggestion (never applied by itself); null unless the destination's floor rule fails and the anchor is not Wall or Ceiling. */
   floorHint: string | null;
   focus: FocusTarget | null;
@@ -120,6 +122,8 @@ export interface PlacementState {
 
 /** Everything the strip needs, as plain data. The controller gathers it; this module only reads it. */
 export interface StripState {
+  /** One level of Undo is available (the copy before the last verified change). */
+  canUndo?: boolean;
   /** While the copy is shown: what "Optimize" (Budgets) would redo of the values set by hand in the editor; null = nothing. */
   overrideNote?: string | null;
   availability: { ok: true } | { ok: false; reason: string };
@@ -499,6 +503,7 @@ export function deriveStripModel(s: StripState): StripModel {
     placementLine: placementModel(s).line,
     replaceNote: s.variant === 'original' && result !== null ? REPLACE_NOTE : null,
     overrideNote: s.variant === 'optimized' && result !== null ? s.overrideNote ?? null : null,
+    canUndo: s.canUndo === true,
     floorHint: placementModel(s).floorHint,
     focus: s.focus,
   };

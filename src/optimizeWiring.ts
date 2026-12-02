@@ -42,7 +42,8 @@ import { createEditMode, createEditorDock, pivotReset, pivotSetAnchor, pivotSetC
 import type { UvEditOp } from './optimize/transform/types';
 import type { UvTransform } from './optimize/uvEdit';
 import { measureUvTarget } from './optimize/uvFacts';
-import { computeAutoMatch } from './optimize/autoMatch';
+import { autoMatchChoices, computeAutoMatch, computeMatchToPart } from './optimize/autoMatch';
+import { pageIsStale, STALE_PAGE_TEXT } from './buildVersion';
 import type { ViewMode } from './viewport/diagnosticViews';
 import { renderOptimizeStrip, type OptimizeStripCallbacks } from './ui/optimizeStrip';
 import { copyOnScreen, deriveStripModel, focusAfter, planForStrip, stripActions, type FocusEvent, type StripState } from './ui/optimizeStripModel';
@@ -108,7 +109,7 @@ export function estimateInputFrom(input: {
   return { fileBytes: input.fileBytes, triangles: tri && tri.complete ? tri.rendered : null, textures, unusedMaterials };
 }
 
-export function setupOptimize(deps: { controller: InspectorController; analysis: AnalysisSession; /** The live Budgets: the target, the triangle limit and the largest texture side of every run. */ budgets: () => Budgets; toast(text: string): void; onVariantChange(): void; /** True when a 3D view is really drawing (WebGL up, context not lost). */ previewRendering?: () => boolean; /** The inspector: its Edit tab hosts the editor while Edit mode is open. */ inspector?: { setEditTab(open: boolean, content: () => HTMLElement, opener?: HTMLElement | null): void }; /** The current selection (shared with the object tree and the viewer): "Selected part" in Edit mode follows it. */ selection?: { get(): Target | null; subscribe(listener: (target: Target | null) => void): () => void }; /** The current view mode (it names the entry button and picks the editor section). */ viewMode?: () => ViewMode; /** Switches the viewer to a view mode (the editor's "Adjust UV mapping" button). */ showViewMode?: (mode: ViewMode) => void; /** The preview worker runner (the app's real one by default). */ simplifyRunner?: SimplifyRunner; /** Shows or hides the origin marker in the viewer (Edit mode, while an anchor or a move is pending). */ originMarker?: (on: boolean) => void; /** Frames the model and the world origin together (after an anchor or Move preview and after a placed copy is shown). */ reframe?: () => void }) {
+export function setupOptimize(deps: { controller: InspectorController; analysis: AnalysisSession; /** The live Budgets: the target, the triangle limit and the largest texture side of every run. */ budgets: () => Budgets; toast(text: string): void; onVariantChange(): void; /** True when a 3D view is really drawing (WebGL up, context not lost). */ previewRendering?: () => boolean; /** The inspector: its Edit tab hosts the editor while Edit mode is open. */ inspector?: { setEditTab(open: boolean, content: () => HTMLElement, opener?: HTMLElement | null): void }; /** The current selection (shared with the object tree and the viewer): "Selected part" in Edit mode follows it. */ selection?: { get(): Target | null; set?(target: Target | null): void; subscribe(listener: (target: Target | null) => void): () => void }; /** Crosshair in the 3D view while the next click picks a part. */ pickCursor?: (on: boolean) => void; /** The current view mode (it names the entry button and picks the editor section). */ viewMode?: () => ViewMode; /** Switches the viewer to a view mode (the editor's "Adjust UV mapping" button). */ showViewMode?: (mode: ViewMode) => void; /** The preview worker runner (the app's real one by default). */ simplifyRunner?: SimplifyRunner; /** Shows or hides the origin marker in the viewer (Edit mode, while an anchor or a move is pending). */ originMarker?: (on: boolean) => void; /** Frames the model and the world origin together (after an anchor or Move preview and after a placed copy is shown). */ reframe?: () => void }) {
   const { controller, analysis } = deps;
   const strip = byId('optimize-strip');
   const body = byId('strip-body');
@@ -236,6 +237,42 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
   }
   // The plain file read again for the UV facts (model and buffers), kept for as long as the same file is open.
   let uvCache: { buffer: ArrayBuffer; model: SourceModel; buffers: Buffers } | null = null;
+  /** The selection to restore after "Match to a part" took the next click as the part to match to. */
+  let pickReturn: ReturnType<NonNullable<typeof deps.selection>['get']> | null = null;
+  /** One level of Undo: the copy (record and verified result) before the last verified change; record null = there was no copy. */
+  type UndoEntry = { record: CopyRecord<VerifyResult> | null; result: ReturnType<typeof session.currentResult> };
+  let undo: UndoEntry | null = null;
+  let undoCandidate: UndoEntry | null = null;
+  let undoing = false;
+  function undoLast(): void {
+    const u = undo;
+    if (!u || session.running || edit.isOpen()) return;
+    undo = null;
+    if (!u.record || !u.result) { copyRecord = null; copyKey = null; downloadStarted = false; session.discard(); controller.clearOptimized(); render(); deps.onVariantChange(); deps.toast('Undone: the optimized copy was removed; the Original is shown.'); return; }
+    undoing = true;
+    copyRecord = u.record;
+    session.restoreResult(u.result);
+    undoing = false;
+    const name = controller.getState().status === 'ready' ? optimizedFileName((controller.getState() as { fileName: string }).fileName) : 'optimized.glb';
+    void controller.attachOptimized(u.record.bytes, name).then(() => { controller.setVariant('optimized'); deps.onVariantChange(); render(); deps.toast('Undone: the copy from before the last change is back.'); }, () => deps.toast('The earlier copy could not be shown again.'));
+  }
+  /** The run in progress was started by the editor's Apply. */
+  let editorRun = false;
+  /** An editor run ended: with a verified copy the edits are done; otherwise the editor opens again with them, and says why. */
+  function endEditorRun(verified: boolean | null, why?: string | null): void {
+    if (!editorRun) return;
+    editorRun = false;
+    if (verified) { edit.forgetLast(); return; }
+    void edit.restoreLast().then((back) => { if (back) deps.toast(`Apply did not make a verified copy${why ? `: ${why}` : ''}. Your edits are kept in the editor: change them and Apply again, or Discard.`); });
+  }
+  /** The first concrete reason a copy failed: the part and the check that failed, else the gate's own reason. */
+  function failureReason(v: VerifyResult | null | undefined): string | null {
+    if (!v) return null;
+    const bad = v.semantics?.checks.find((c) => c.status !== 'preserved');
+    if (bad) return `${bad.title}: ${bad.details[0] ?? bad.status}`;
+    return v.gate.reasons[0] ?? v.problems[0] ?? null;
+  }
+  let choicesCache: { model: SourceModel; list: Array<{ mesh: number; name: string; densityPxM: number }> } | null = null;
   function uvContext(source?: ShownBytes): { model: SourceModel; buffers: Buffers } | null {
     const f = source ? factsOf(source) : shownNow();
     if (!f) return null;
@@ -300,14 +337,30 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
       },
       // UV edits are always relative to the shown UVs (an editor session opens at identity), so nothing earlier is merged into a session.
       applied: () => new Map(),
+      matchChoices: () => {
+        const ctx = uvContext();
+        const p = prepare();
+        if (!ctx || !p) return [];
+        if (choicesCache?.model === ctx.model) return choicesCache.list; // measured once per shown version
+        const textureSize = (texture: number) => { const row = p.rows.find((r) => r.textureIndex === texture); return row && row.width && row.height ? { w: row.width, h: row.height } : null; };
+        choicesCache = { model: ctx.model, list: autoMatchChoices({ model: ctx.model, buffers: ctx.buffers, textureSize }) };
+        return choicesCache.list;
+      },
     },
     // Auto-match runs on the Shown_Source facts (the version the editor started from) and only returns numbers; nothing is saved before Apply.
-    uvAutoMatch: (mesh: number | null) => {
+    uvMatchToPart: (mesh: number, reference: number) => {
       const ctx = uvContext();
       const p = prepare();
       if (!ctx || !p) return null;
       const textureSize = (texture: number) => { const row = p.rows.find((r) => r.textureIndex === texture); return row && row.width && row.height ? { w: row.width, h: row.height } : null; };
-      return computeAutoMatch({ model: ctx.model, buffers: ctx.buffers, mesh, textureSize, editAnyway: edit.uvView()?.editAnyway === true });
+      return computeMatchToPart({ model: ctx.model, buffers: ctx.buffers, mesh, reference, textureSize });
+    },
+    uvAutoMatch: (mesh: number | null, reference?: number | null) => {
+      const ctx = uvContext();
+      const p = prepare();
+      if (!ctx || !p) return null;
+      const textureSize = (texture: number) => { const row = p.rows.find((r) => r.textureIndex === texture); return row && row.width && row.height ? { w: row.width, h: row.height } : null; };
+      return computeAutoMatch({ model: ctx.model, buffers: ctx.buffers, mesh, textureSize, editAnyway: edit.uvView()?.editAnyway === true, reference: reference ?? null });
     },
     pivot: {
       bounds: (source) => (source ? factsOf(source) : shownNow())?.measurements?.metrics?.bounds ?? null,
@@ -326,7 +379,8 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
       setOptions({ ...next, perMesh: ratios, ...(uv && uv.transforms.size > 0 ? { uv: uv.transforms } : {}) });
       const source = editSource;
       editSource = null;
-      startRun(source, { pivot: !!pivot });
+      editorRun = true;
+      if (!startRun(source, { pivot: !!pivot }) && !session.running) endEditorRun(null, null); // refused before it started
     },
     changed: (kind) => { const live = edit.isOpen() ? edit.source() : null; if (live) editSource = live; if (kind === 'structure') { render(); syncEditTab(); } else { dock.notePending(edit.pending()); dock.patch(edit.view()); pushUv(); pushPivot(); } notifyPreview(); },
     toast: deps.toast,
@@ -350,12 +404,15 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
     onUvLock: (lock) => edit.uvEdit((st) => uvSetLock(st, lock)),
     onUvRepeat: (cmU, cmV, axis) => edit.uvEdit((st) => uvSetRepeatSize(st, axis ?? 'u', (axis === 'v' ? cmV : cmU) / 100)),
     onUvEditAnyway: () => edit.uvEdit((st) => uvSetEditAnyway(st, true)),
-    onAutoMatch: () => edit.uvAutoMatch(),
+    onAutoMatch: (reference) => edit.uvAutoMatch(reference),
+    onMatchPick: (on) => { pickReturn = on ? deps.selection?.get() ?? null : null; edit.uvPick(on); deps.pickCursor?.(edit.uvPicking()); pushUv(); },
     onUvReset: () => edit.uvEdit(uvReset),
     onPivotAnchor: (kind) => edit.pivotEdit((st) => pivotSetAnchor(st, kind)),
     onPivotCustom: (axis, value) => edit.pivotEdit((st) => pivotSetCustom(st, axis, value)),
     onPivotMove: (axis, value) => edit.pivotEdit((st) => pivotSetMove(st, axis, value)),
     onPivotReset: () => edit.pivotEdit(pivotReset),
+    onPivotShow: (open) => edit.pivotShow(open),
+    onEditTool: (t) => editTool(t),
     onConfirmWhole: () => { dock.setTarget(edit.selectionInfo(), edit.view(), true); edit.selectionChanged(true); },
   }, null, () => edit.opener());
   /** The Edit tab follows the edit session: open while Edit mode is, closed (and empty) otherwise. */
@@ -374,6 +431,17 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
   // The selection sets the target by itself: no radio click. Nothing selected means the whole model.
   deps.selection?.subscribe(() => {
     if (!edit.isOpen()) return;
+    if (edit.uvPicking()) {
+      // "Match to a part": this click names the part to match to. The editor keeps its target; the selection goes back to it.
+      const picked = selectedPart();
+      const back = pickReturn;
+      pickReturn = null;
+      edit.uvPickDone(picked?.mesh ?? null);
+      deps.pickCursor?.(false);
+      deps.selection?.set?.(back);
+      pushUv();
+      return;
+    }
     dock.notePending(edit.pending()); // the re-render below must show the real count, not the one from the last structure change
     dock.setTarget(edit.selectionInfo(), edit.view());
     edit.selectionChanged();
@@ -487,6 +555,7 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
       ...(options.uv && options.uv.size > 0 ? { uvTransforms: options.uv } : lastRunUv && lastRunUv.size > 0 ? { uvTransforms: lastRunUv } : {}), ...(copyRecord ? { carried: { uvMeshes: [...copyRecord.appliedOps.uvMatrices.keys()], placement: copyRecord.appliedOps.placement } } : {}), ...keyContext(), breakdown: p?.breakdown ?? null, copyBreakdown: breakdownOfCopy(), ghost: ghostFromMeasurements(a.status === 'done' ? a.measurements : null), originalHasVariants: p?.variants ?? false, verdicts: verdicts(), placementState: placementState(),
       ...(edit.isOpen() ? { edit: edit.view() } : {}),
       overrideNote: overrideNote(),
+      canUndo: undo !== null && !session.running && !edit.isOpen(),
     };
   }
 
@@ -573,26 +642,29 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
    * when it is shown: nothing that only the copy contains reaches the run (R17.3). The copy is the source when it is shown: the run keeps
    * what it contains and only does what is not in it yet (R17.6, R17.11).
    */
-  function startRun(from: ShownBytes | null, editor: { pivot: boolean } | null = null): void {
+  /** True when the session accepted the run. */
+  function startRun(from: ShownBytes | null, editor: { pivot: boolean } | null = null): boolean {
+    let accepted = false;
+    if (pageIsStale()) { deps.toast(STALE_PAGE_TEXT); return false; } // the worker files of this page are gone from the server
     try {
       const s = controller.getState();
       const shown = from ?? controller.shownSource();
-      if (s.status !== 'ready' || !shown) return;
+      if (s.status !== 'ready' || !shown) return false;
       const src = factsOf(shown);
       const p = prepare(src);
-      if (!p) return;
-      if (editor ? session.running : !stripActions(stripState()).preview.enabled) return;
+      if (!p) return false;
+      if (editor ? session.running : !stripActions(stripState()).preview.enabled) return false;
       const tri = src.measurements?.metrics?.triangles;
       // "Create optimized copy" / "Optimize": planned from the live Budgets and the profile (file-size target, triangle limit, largest
       // texture side; the floor limits the size ladder; the Advanced overrides are explicit caps). The editor's Apply applies ONLY the
       // editor's changes (plus the lossless cleanup and the compression the copy already has): no Budgets step runs, so the copy is
       // exactly what the preview showed. Budgets are applied later, when the user presses "Optimize".
       const plan = editor ? null : planOf(src.fileSize, tri && tri.complete ? tri.rendered : null);
-      if (!editor && (!plan || plan.attempts.length === 0)) { deps.toast(plan?.reason ?? 'There is nothing to change with the current settings.'); return; }
+      if (!editor && (!plan || plan.attempts.length === 0)) { deps.toast(plan?.reason ?? 'There is nothing to change with the current settings.'); return false; }
       const bounds = src.measurements?.metrics?.bounds ?? null;
       const roots = defaultSceneRoots(p.json);
       const wanted = options.placement ? anchorPlacement(bounds, options.placement.anchor, options.placement.move, options.placement.unitFactor) : null;
-      if (options.placement && (editor ? editor.pivot : plan!.attempts.some((a) => a.steps.placement)) && (!wanted || !roots)) { deps.toast('The placement fix needs exact model bounds and a default scene, which this file does not give. Switch the placement fix off.'); return; }
+      if (options.placement && (editor ? editor.pivot : plan!.attempts.some((a) => a.steps.placement)) && (!wanted || !roots)) { deps.toast('The placement fix needs exact model bounds and a default scene, which this file does not give. Switch the placement fix off.'); return false; }
       const intent: RunIntent = {
         perTexture: new Map(),
         ...(options.perMesh && options.perMesh.size > 0 ? { perMesh: options.perMesh } : {}),
@@ -610,11 +682,13 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
       const floor = editor ? 'keep' : resize.status === 'ok' ? plan!.floor : 'keep';
       // The profile's image types, without WebP when this browser cannot really produce it (the probe said so).
       const allowed = profileOfDestination(currentDestination()).allowedImageTypes.filter((t) => t !== 'image/webp' || (resize.status === 'ok' && resize.webp === true));
+      undoCandidate = { record: copyRecord, result: session.currentResult() };
       runRequest = request;
       runVariant = request.source === 'copy' ? 'optimized' : 'original';
       runBaseline = request.source === 'copy' ? { bytes: request.bytes, fileBytes: request.bytes.byteLength, fileName: s.fileName, measurements: src.measurements } : null;
       const started = session.start({ fileName: s.fileName, bytes: request.bytes, originalFileBytes: src.fileSize, dedup: options.dedup, prune: options.prune, rows: p.rows, perTexture: new Map(), imageBytes: p.imageBytes, estimates: p.estimates, encode: { json: p.json, allowed }, ...(fix && roots ? { placement: { factor: fix.factor, offset: fix.offset, roots, anchor: fix.anchor, move: fix.move } } : {}), simplify: { maxDeviationMm: options.maxDeviationMm ?? 1, budget: editor ? null : keyContext().budgets.maxTriangles, ...(request.perMesh.size > 0 ? { perMesh: request.perMesh } : {}), largestMeshTriangles: largestMeshTriangles(p.json) }, ...(request.uv.size > 0 && uvOps.length > 0 ? { uvEdits: uvOps } : {}), plan: { targetBytes: editor ? null : plan!.targetBytes, candidates, floor, originalMeetsAll: editor ? false : plan!.originalMeetsAll } });
       lastRunUv = options.uv;
+      accepted = started.started;
       if (started.started) {
         // What the editor chose belongs to this run only: the copy now holds it (R17.12), so no later run sends it again.
         if (pendingEdit) { const { perMesh: _m, uv: _u, placement: _p, ...rest } = options; options = { ...rest, ...(pendingEdit.placement ? { placement: pendingEdit.placement } : {}) }; uvOps = []; }
@@ -624,6 +698,7 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
       if (pendingEdit) { const { perMesh: _m, uv: _u, placement: _p, ...rest } = options; options = { ...rest, ...(pendingEdit.placement ? { placement: pendingEdit.placement } : {}) }; uvOps = []; pendingEdit = null; }
       render();
     }
+    return accepted;
   }
 
   const callbacks: OptimizeStripCallbacks = {
@@ -653,11 +728,19 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
       const button = body.querySelector<HTMLButtonElement>('#opt-preview');
       if (button) { button.disabled = !preview.enabled; if (preview.why && !preview.enabled) button.title = preview.why; else button.removeAttribute('title'); }
     },
-    onPreview: () => startRun(null),
+    onPreview: () => {
+      // "Create optimized copy" from the Original replaces the copy: when that copy holds hand edits, the user confirms first.
+      const ops = copyRecord?.appliedOps;
+      const hand = ops ? [ops.uvMatrices.size > 0 ? `UV mapping on ${ops.uvMatrices.size} part${ops.uvMatrices.size === 1 ? '' : 's'}` : null, ops.manual?.meshes.size ? `hand reduction on ${ops.manual.meshes.size} part${ops.manual.meshes.size === 1 ? '' : 's'}` : null, ops.manual?.pivot ? 'the pivot' : null].filter(Boolean) : [];
+      if (controller.getVariant() === 'original' && hand.length > 0 && typeof window.confirm === 'function'
+        && !window.confirm(`Create a new optimized copy from the Original?\n\nThe current copy has edits you made by hand (${hand.join(', ')}). They are not in the new copy. You can bring the current copy back with "Undo last change".`)) return;
+      startRun(null);
+    },
     onCancel: () => { pendingFocus = 'cancel'; void edit.discard(); session.cancel(); render(); },
     onEditDetail: () => { void edit.enter(); },
     onClearEdited: () => { const { perMesh: _gone, uv: _uv, ...rest } = options; uvOps = []; setOptions(rest); },
-    onDiscard: () => { pendingFocus = 'discard'; copyRecord = null; copyKey = null; downloadStarted = false; session.discard(); render(); },
+    onUndo: () => undoLast(),
+    onDiscard: () => { pendingFocus = 'discard'; undo = null; copyRecord = null; copyKey = null; downloadStarted = false; session.discard(); render(); },
     onVariant: (variant: PreviewVariant) => { downloadStarted = false; controller.setVariant(variant); deps.onVariantChange(); render(); },
     onDownload: () => {
       // Re-checked here so no path can bypass the model: staleness and the gate, then the session checks again.
@@ -703,13 +786,19 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
           // The verified run replaces the record, the attached copy and the shown version in one step (R17.9).
           const attachedCopy = controller.getOptimized();
           if (runRequest) {
+            if (undoCandidate && !undoing) undo = undoCandidate;
+            undoCandidate = null;
             const request: RunRequest = { ...runRequest, perTexture: capsOf(state.result.images) };
             copyRecord = replaceAfterVerified(copyRecord, { request, report: state.result.report, output: { bytes: attachedCopy?.buffer ?? ownBytes(state.result.output), fileBytes: state.result.report.compression ? ownBytes(state.result.output) : null, verification: v } }, true);
           }
           controller.setVariant('optimized');
           if (runRequest?.placement) deps.reframe?.();
-        } else restoreCopy(); // a rejected run never replaces the last valid copy (R17.10)
+          endEditorRun(true);
+        } else { restoreCopy(); endEditorRun(false, failureReason(v)); } // a rejected run never replaces the last valid copy (R17.10)
       } else if (lastStatus === 'running' && pendingFocus === null) pendingFocus = state.status === 'cancelled' ? 'cancel' : 'finish';
+      if (state.status === 'failed') endEditorRun(false, state.message);
+      else if (state.status === 'refused') endEditorRun(false, state.reason);
+      else if (state.status === 'unchanged' || state.status === 'cancelled') endEditorRun(false, state.status === 'cancelled' ? 'the run was cancelled' : 'nothing changed');
       lastStatus = state.status;
     }
     deps.onVariantChange();
@@ -760,9 +849,18 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
     render();
   }
 
-  /** Opens the editor if needed and expands its pivot group (the floor hint's button; it never applies anything). */
+  /** The Edit tab's tool row: Pivot is its own tool; Reduce triangles and UV mapping switch the view mode they need. */
+  function editTool(t: 'triangles' | 'uv' | 'pivot'): void {
+    if (t === 'pivot') { dock.setTool('pivot', edit.view()); edit.pivotShow(true); pushPivot(); return; }
+    edit.pivotShow(false);
+    const want = t === 'uv' ? 'uv' : 'wireframe';
+    if (modeNow() === want) dock.setTool(null, edit.view()); else deps.showViewMode?.(want);
+  }
+
+  /** Opens the editor if needed and shows the Pivot tool with its group open (the floor hint's button; it never applies anything). */
   async function revealPivot(): Promise<void> {
     if (!edit.isOpen()) await edit.enter();
+    editTool('pivot');
     const group = document.getElementById('pivot-details') as HTMLDetailsElement | null;
     if (!group) return;
     group.open = true;

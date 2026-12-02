@@ -14,8 +14,7 @@ import { el } from './dom';
 import { VIEW_MODES, type ViewMode } from '../viewport/diagnosticViews';
 import {
   EDIT_ABOVE_LIMIT, EDIT_MIN_RATIO, EDIT_NO_NORMAL_REPAIR, EDIT_PREVIEW_LABEL, LABEL_ADJUST_UV, LABEL_APPLY, LABEL_DISCARD, OFF_VIEW, SECTION_LABEL, TARGET_WHOLE_MODEL_NAME, TARGET_WHOLE_MODEL_NOTE, WHOLE_MODEL_TARGET,
-  aboveLimit, createEditSession, createPivotState, isEmptyPending, pivotBlockReason, pivotPending, pivotPreview, type PivotState, currentPreviewTag, editorSectionFor, issuePreviewTag, meshKey, pendingCount, pendingText, readoutText, resolveTarget, retarget, setPending as setPendingEdit, type EditSession, type EditTarget, type EditViewState, type ResolvedTarget, type SelectionInfo, type UvEditState, type AutoMatchResult, createUvEditState, uvApplyMatch, uvBlockReason,
-} from './editDetailModel';
+  aboveLimit, createEditSession, createPivotState, isEmptyPending, pivotBlockReason, pivotPending, pivotPreview, type PivotState, currentPreviewTag, editorSectionFor, issuePreviewTag, meshKey, pendingCount, pendingText, readoutText, resolveTarget, retarget, setPending as setPendingEdit, type EditSession, type EditTarget, type EditViewState, type ResolvedTarget, type SelectionInfo, type UvEditState, type AutoMatchResult, createUvEditState, uvApplyMatch, uvBlockReason, uvSetEditAnyway } from './editDetailModel';
 
 import { patchUvPanel, renderUvPanel, type UvPanelCallbacks } from './uvPanel';
 import { patchPivotPanel, renderPivotPanel, type PivotPanelCallbacks, type PivotView } from './pivotPanel';
@@ -69,12 +68,16 @@ export interface EditModeDeps {
     facts(mesh: number, start: UvTransform | undefined, source?: ShownBytes): UvTargetFacts | null;
     /** UV mappings already applied by an earlier Apply (kept when this session does not touch those parts). */
     applied(): ReadonlyMap<number, UvTransform>;
+    /** The textured parts Auto-match can match to. */
+    matchChoices?(): ReadonlyArray<{ mesh: number; name: string; densityPxM: number }>;
     /** One preview per UV set (default: the real three.js one). */
     makePreview?(set: number): UvPreview;
   };
   /** Auto-match texture scale: `mesh` = the selected part (only it changes, matched to the other parts), null = the whole model (every
    *  tiled part gets the same texel density). The matched scales per changed part, or null when nothing can be matched. Absent = no Auto-match. */
-  uvAutoMatch?(mesh: number | null): AutoMatchResult | null;
+  uvAutoMatch?(mesh: number | null, reference?: number | null): AutoMatchResult | null;
+  /** "Match to a part": the edited part takes the scale of `reference`. */
+  uvMatchToPart?(mesh: number, reference: number): AutoMatchResult | null;
   /** structure: the panel must be rebuilt; readout: only the numbers changed (never rebuild while the slider is dragged). */
   changed(kind: 'structure' | 'readout'): void;
   toast(text: string): void;
@@ -87,6 +90,20 @@ export type PivotCommit = Pick<PivotState, 'anchor' | 'move'>;
 export interface UvCommit { transforms: Map<number, UvTransform>; ops: UvEditOp[] }
 
 export const UV_AUTO_MATCH_NONE = 'Auto-match found no part to change, so nothing was changed.';
+
+/** Why Auto-match changed nothing, in words: the selected part's own reason, or what kept every part out. */
+export function autoMatchNothingText(r: AutoMatchResult, mesh: number | null): string {
+  const d = Math.round(r.reference.densityPxM).toLocaleString('en-US');
+  if (mesh !== null) {
+    const own = r.skipped.find((s) => s.mesh === mesh);
+    if (own) return `Auto-match left ${own.name} unchanged: ${own.reason}`;
+    if (r.reference.source === 'default') return 'Auto-match has nothing to match this part to: no other part has a base-colour texture with a measurable size. Set the scale under Advanced.';
+    return `This part is already at the reference texel density (${d} px/m), so nothing was changed.`;
+  }
+  const reasons = [...new Set(r.skipped.map((s) => s.reason))];
+  if (r.skipped.length > 0 && reasons.length > 0) return `Auto-match changed nothing: ${r.skipped.length} part${r.skipped.length === 1 ? ' was' : 's were'} left out (${reasons.slice(0, 2).join(' ')}) and every other part is already at ${d} px/m.`;
+  return `Every tiled part is already at the same texel density (${d} px/m), so nothing was changed.`;
+}
 export const UV_NEEDS_PART = 'Select one part in the object tree or in the viewer to adjust its UV mapping by hand. UV mapping is set per part, because each part has its own texture size and surface area. "Auto-match texture scale" works without a selection: it gives every tiled part the same texel density.';
 
 export interface EditMode {
@@ -98,11 +115,18 @@ export interface EditMode {
   /** Changes the UV state of the target part (a blocked state ignores it), updates its preview and the pending count. */
   uvEdit(change: (state: UvEditState) => UvEditState): void;
   /** One click on Auto-match: previews the matched scales on every changed part at once; nothing is saved before Apply (Requirements 14.1, 14.3, 14.5). */
-  uvAutoMatch(): void;
+  uvAutoMatch(reference?: number | null): void;
+  /** Starts or cancels picking the part to match to. */
+  uvPick(on: boolean): void;
+  uvPicking(): boolean;
+  /** The user picked `reference` (null = nothing, cancels): the edited part is matched to it and previewed. */
+  uvPickDone(reference: number | null): void;
   /** The pivot state the dock shows (whole model), or null without pivot support or when closed. */
   pivotView(): PivotView | null;
   /** Changes the pivot state, moves the preview roots, shows or hides the origin marker and updates the pending count. */
   pivotEdit(change: (state: PivotState) => PivotState): void;
+  /** The pivot group is open: the origin marker shows where the pivot is now, also with nothing pending. */
+  pivotShow(open: boolean): void;
   /** The Fix units factor changed: the preview follows it. */
   pivotRefresh(): void;
   isOpen(): boolean;
@@ -126,6 +150,10 @@ export interface EditMode {
   discard(): Promise<void>;
   /** Leave without touching the controller (the model it belonged to is gone). */
   reset(): void;
+  /** The last Apply produced a verified copy: its edits are not needed again. */
+  forgetLast(): void;
+  /** The last Apply produced no verified copy: the editor opens again with the same edits pending (true when it did). */
+  restoreLast(): Promise<boolean>;
 }
 
 export function createEditMode(deps: EditModeDeps): EditMode {
@@ -163,6 +191,12 @@ export function createEditMode(deps: EditModeDeps): EditMode {
   const uvPreviews = new Map<number, UvPreview[]>();
   let uvBlockedWhole: UvEditState = { ...createUvEditState({ blockReason: UV_NEEDS_PART }), wholeModel: true };
   let uvMode = false;
+  /** What the last Apply sent (geometry ratios, UV states, pivot): brought back by restoreLast() when that run gives no verified copy. */
+  let lastApplied: { edited: Map<number, number>; wholeRatio: number; uv: Map<number, UvEditState>; pivot: PivotState | null } | null = null;
+  /** "Match to a part" is waiting for the user's click. */
+  let picking = false;
+  /** The pivot group is open in the panel: the origin marker stays visible. */
+  let pivotPeek = false;
   // Pivot: the whole-model state and the live preview of the default scene's root objects. Both live only as long as the session.
   let pivotState: PivotState | null = null;
   const anchorPreview = deps.pivot?.anchorPreview ?? createAnchorPreview();
@@ -252,7 +286,9 @@ export function createEditMode(deps: EditModeDeps): EditMode {
     if (known) return known;
     const f = uvFactsOf(mesh);
     if (!f) return null;
-    const made = createUvEditState({ worldPerUv: f.worldPerUv, baseDensity: f.baseDensity, baked: f.baked, blockReason: f.blockReason, start: source?.kind === 'copy' ? IDENTITY_UV : f.start });
+    const base = createUvEditState({ worldPerUv: f.worldPerUv, baseDensity: f.baseDensity, baked: f.baked, blockReason: f.blockReason, start: source?.kind === 'copy' ? IDENTITY_UV : f.start });
+    const skip = f.skip && f.skip.kind !== 'baked' ? f.skip.reason : null; // a baked mapping is lifted by Edit anyway
+    const made: UvEditState = { ...base, matchChoices: deps.uv?.matchChoices?.() ?? [], autoSkip: skip };
     uvStates.set(mesh, made);
     return made;
   }
@@ -344,9 +380,9 @@ export function createEditMode(deps: EditModeDeps): EditMode {
     const preview = pivotPreview(pivotState, p.bounds(source ?? undefined), p.unitFactor());
     if (anchorPreview.active()) anchorPreview.update(preview.placement ?? { factor: 1, offset: [0, 0, 0] });
     setPendingEdit(session, 'model', pivotPending(pivotState));
-    const showMarker = !isEmptyPending(pivotPending(pivotState)) && !pivotBlockReason(pivotState, p.bounds(source ?? undefined));
-    p.marker?.(showMarker);
-    if (showMarker) p.reframe?.();
+    const pending = !isEmptyPending(pivotPending(pivotState)) && !pivotBlockReason(pivotState, p.bounds(source ?? undefined));
+    p.marker?.(pending || (pivotPeek && !pivotBlockReason(pivotState, p.bounds(source ?? undefined))));
+    if (pending) p.reframe?.();
   }
   function pivotBegin(): void {
     const p = deps.pivot;
@@ -360,6 +396,7 @@ export function createEditMode(deps: EditModeDeps): EditMode {
   function pivotEnd(): void {
     anchorPreview.restore();
     deps.pivot?.marker?.(false);
+    pivotPeek = false;
     pivotState = null;
   }
 
@@ -381,6 +418,7 @@ export function createEditMode(deps: EditModeDeps): EditMode {
     targetMesh = null;
     session = createEditSession(`edit-${sessionCounter}-closed`);
     uvRestoreAll();
+    picking = false;
     uvStates.clear();
     uvBlockedWhole = { ...createUvEditState({ blockReason: UV_NEEDS_PART }), wholeModel: true };
     uvFactsCache.clear();
@@ -417,7 +455,9 @@ export function createEditMode(deps: EditModeDeps): EditMode {
     uvView() {
       if (!deps.uv || phase !== 'active') return null;
       const mesh = uvMeshOfTarget();
-      return mesh === null ? uvBlockedWhole : uvStateOf(mesh);
+      if (mesh !== null) { const st = uvStateOf(mesh); return st && picking ? { ...st, picking } : st; }
+      if (!uvBlockedWhole.matchChoices) uvBlockedWhole = { ...uvBlockedWhole, matchChoices: deps.uv.matchChoices?.() ?? [] };
+      return uvBlockedWhole;
     },
     uvEdit(change) {
       if (phase !== 'active') return;
@@ -430,12 +470,29 @@ export function createEditMode(deps: EditModeDeps): EditMode {
       setPendingEdit(session, session.target.key, { uv: next });
       deps.changed('readout');
     },
-    uvAutoMatch() {
+    uvPick(on) { picking = on && phase === 'active' && uvMeshOfTarget() !== null; deps.changed('readout'); },
+    uvPicking: () => picking,
+    uvPickDone(reference) {
+      picking = false;
+      const mesh = uvMeshOfTarget();
+      if (phase !== 'active' || mesh === null || reference === null) { deps.changed('readout'); return; }
+      const result = deps.uvMatchToPart?.(mesh, reference) ?? null;
+      const st = uvStateOf(mesh);
+      if (!result || !st || result.changed.length === 0) { deps.toast(result?.skipped[0]?.reason ?? UV_AUTO_MATCH_NONE); deps.changed('readout'); return; }
+      const ready = st.baked !== null && !st.editAnyway ? uvSetEditAnyway(st, true) : st; // picking a part is an explicit choice
+      const next = uvApplyMatch(ready, result, mesh);
+      uvStates.set(mesh, next);
+      uvBegin(mesh);
+      for (const p of uvPreviews.get(mesh) ?? []) p.update(next.transform);
+      setPendingEdit(session, session.target.key, { uv: next });
+      deps.changed('readout');
+    },
+    uvAutoMatch(reference = null) {
       if (phase !== 'active' || !deps.uv) return;
       // The selection is the scope: a selected part changes alone; with the whole model as the target every tiled part changes.
       const mesh = uvMeshOfTarget();
-      const result = deps.uvAutoMatch?.(mesh) ?? null;
-      if (!result || result.changed.length === 0) { deps.toast(UV_AUTO_MATCH_NONE); return; }
+      const result = deps.uvAutoMatch?.(mesh, reference) ?? null;
+      if (!result || result.changed.length === 0) { deps.toast(result ? autoMatchNothingText(result, mesh) : UV_AUTO_MATCH_NONE); return; }
       if (mesh === null) uvBlockedWhole = { ...uvBlockedWhole, match: { result, manualOverride: false } };
       const hold = mesh === null ? null : uvStateOf(mesh);
       for (const c of result.changed) {
@@ -467,6 +524,7 @@ export function createEditMode(deps: EditModeDeps): EditMode {
       deps.changed('readout');
     },
     pivotRefresh() { if (phase === 'active') pivotApplyPreview(); },
+    pivotShow(open) { pivotPeek = open; if (phase === 'active') { pivotApplyPreview(); if (open) deps.pivot?.reframe?.(); } },
     isOpen: () => phase !== 'off',
     opener: () => deps.opener?.() ?? null,
     async enter() {
@@ -575,6 +633,7 @@ export function createEditMode(deps: EditModeDeps): EditMode {
       const pivotNow = pivotState && !isEmptyPending(pivotPending(pivotState)) ? { anchor: pivotState.anchor, move: pivotState.move } : null;
       const same = !pivotNow && sameUv && merged.size === deps.applied().size && [...merged].every(([m, r]) => deps.applied().get(m) === r);
       if (same) { void api.discard(); deps.toast('Nothing changed, so there is nothing to apply.'); return; }
+      lastApplied = { edited: new Map(edited), wholeRatio, uv: new Map(uvStates), pivot: pivotState };
       const ops: UvEditOp[] = [];
       for (const [mesh, t] of mergedUv) for (const p of uvFactsOf(mesh)?.prims ?? []) ops.push({ mesh, primitive: p.prim, uvSet: p.uvSet, matrix: matrixToColumnMajor(uvMatrix(t)) });
       teardown();
@@ -595,6 +654,28 @@ export function createEditMode(deps: EditModeDeps): EditMode {
       await restorePrevious(prev);
     },
     reset() { if (phase === 'off') return; teardown(); previous = null; },
+    forgetLast() { lastApplied = null; },
+    async restoreLast() {
+      const snap = lastApplied;
+      lastApplied = null;
+      if (!snap || phase !== 'off') return false;
+      await api.enter();
+      if ((phase as string) !== 'active') return false; // enter() changes the phase
+      // geometry: the ratios come back and their previews are requested again; UV and pivot: the same states, previewed at once
+      edited = new Map([...snap.edited].filter(([m]) => eligible.has(m)));
+      wholeRatio = snap.wholeRatio;
+      for (const [mesh, ratio] of edited) setPendingEdit(session, `mesh:${mesh}`, { geometryRatio: ratio });
+      for (const [mesh, st] of snap.uv) {
+        if (!uvFactsOf(mesh)) continue;
+        uvStates.set(mesh, st);
+        if (!uvBlockReason(st)) { uvBegin(mesh); for (const p of uvPreviews.get(mesh) ?? []) p.update(st.transform); }
+        setPendingEdit(session, `mesh:${mesh}`, { uv: st });
+      }
+      if (snap.pivot && pivotState) { pivotState = snap.pivot; pivotApplyPreview(); }
+      resumePending();
+      deps.changed('structure');
+      return true;
+    },
   };
   return api;
 }
@@ -610,6 +691,8 @@ export interface EditPanelCallbacks extends UvPanelCallbacks, PivotPanelCallback
   onAdjustUv?(): void;
   /** The selection cannot be edited: the user confirms that the whole model is the target. */
   onConfirmWhole?(): void;
+  /** The tool row: Reduce triangles, UV mapping or Pivot. */
+  onEditTool?(tool: EditTool): void;
 }
 
 /** What the panel shows besides the geometry state. */
@@ -626,7 +709,10 @@ export interface EditorPanelState {
   pivot?: PivotView | null;
   /** The pivot group is expanded (it is collapsed by default). */
   pivotOpen?: boolean;
+  /** 'pivot': the Pivot tool is shown instead of the view mode's section. */
+  tool?: 'pivot' | null;
 }
+export type EditTool = 'triangles' | 'uv' | 'pivot';
 
 /**
  * The editor panel: header, the section of the current view mode, the pivot placeholder, the pending count and a footer with
@@ -649,18 +735,30 @@ export function renderEditorPanel(s: EditorPanelState, cb: EditPanelCallbacks): 
   }
 
   const body = el('div', { class: 'editor-panel__body' });
+  const pivotTool = s.tool === 'pivot';
+  const toolButton = (id: EditTool, label: string, on: boolean) => {
+    const b = el('button', { type: 'button', class: `btn${on ? ' btn--primary' : ''}`, id: `edit-tool-${id}`, 'aria-pressed': on ? 'true' : 'false' }, label);
+    b.addEventListener('click', () => cb.onEditTool?.(id));
+    return b;
+  };
+  body.append(el('div', { class: 'editor-tools', id: 'editor-tools', role: 'group', 'aria-label': 'Edit tool' },
+    toolButton('triangles', 'Reduce triangles', !pivotTool && section === 'geometry'), toolButton('uv', 'UV mapping', !pivotTool && section === 'uv'), toolButton('pivot', 'Pivot', pivotTool)));
+  if (pivotTool) {
+    body.append(el('h3', { class: 'editor-panel__section', id: 'editor-section', 'data-section': 'pivot' }, 'Pivot and placement'));
+    body.append(s.pivot ? renderPivotPanel(s.pivot, cb, true) : el('p', { class: 'opt-note', id: 'editor-pivot' }, 'This model gives no pivot controls (it needs measured bounds and a default scene).'));
+  }
   const heading = el('h3', { class: 'editor-panel__section', id: 'editor-section', 'data-section': section }, section === 'inspect-only' ? 'Normals' : SECTION_LABEL[section]);
-  body.append(heading);
-  const hint = s.mode === 'material' ? '' : VIEW_MODES.find((m) => m.id === s.mode)?.hint ?? '';
+  if (!pivotTool) body.append(heading);
+  const hint = s.mode === 'material' || pivotTool ? '' : VIEW_MODES.find((m) => m.id === s.mode)?.hint ?? '';
   if (hint) body.append(el('p', { class: 'opt-note editor-panel__hint', id: 'editor-mode-hint' }, hint));
-  if (section === 'geometry') body.append(...geometryControls(v, cb));
+  if (pivotTool) { /* the Pivot tool above replaces the view mode's section */ }
+  else if (section === 'geometry') body.append(...geometryControls(v, cb));
   else if (section === 'uv') body.append(s.uv ? renderUvPanel(s.uv, cb) : el('div', { id: 'editor-uv', class: 'editor-uv' }));
   else if (section === 'material-link') {
     const go = el('button', { type: 'button', class: 'btn', id: 'edit-adjust-uv' }, LABEL_ADJUST_UV);
     go.addEventListener('click', () => cb.onAdjustUv?.());
     body.append(el('p', { class: 'opt-note', id: 'editor-material-note' }, 'The real texture is shown in the viewer. To change how it is mapped, open the UV checker view.'), go);
   } else body.append(el('p', { class: 'opt-note', id: 'editor-normals-note' }, EDIT_NO_NORMAL_REPAIR));
-  body.append(s.pivot && section !== 'inspect-only' ? renderPivotPanel(s.pivot, cb, s.pivotOpen) : el('div', { id: 'editor-pivot', class: 'editor-pivot', ...(section === 'inspect-only' ? { hidden: true } : {}) }));
   body.append(el('p', { class: 'opt-note', id: 'editor-pending', role: 'status', 'aria-live': 'polite' }, pendingText(s.pending)));
   body.append(el('p', { class: 'opt-note opt-status--error', id: 'edit-error', role: 'alert' }));
 
@@ -686,7 +784,7 @@ function geometryControls(v: EditViewState, cb: EditPanelCallbacks): HTMLElement
   const targets = el('div', { class: 'opt-variants edit__targets', role: 'radiogroup', 'aria-label': 'What to change' },
     radio('edit-target-model', 'model', TARGET_WHOLE_MODEL_NAME, null),
     radio('edit-target-mesh', 'mesh', v.partName ? `Selected part: ${v.partName}` : 'Selected part', v.partWhy));
-  const slider = el('input', { type: 'range', id: 'edit-ratio', min: 5, max: 100, step: 1, value: Math.round(v.ratio * 100), 'aria-label': 'Level of detail: share of triangles kept', 'aria-describedby': 'edit-readout' });
+  const slider = el('input', { type: 'range', id: 'edit-ratio', min: 5, max: 100, step: 1, value: Math.round(v.ratio * 100), 'aria-label': 'Level of detail: share of triangles kept', 'aria-describedby': 'edit-readout', 'aria-busy': v.waiting ? 'true' : 'false' });
   const out = el('output', { id: 'edit-ratio-out', for: 'edit-ratio' }, `${Math.round(v.ratio * 100)} %`);
   slider.addEventListener('input', () => { out.textContent = `${slider.value} %`; cb.onEditRatio?.(Number(slider.value) / 100); });
   return [
@@ -715,7 +813,9 @@ export function headerSummaryText(name: string, v: EditViewState): string {
 export function patchEditPanel(root: ParentNode, v: EditViewState, uv?: UvEditState | null): void {
   const q = <T extends HTMLElement>(id: string) => (root instanceof Document || root instanceof Element ? root.querySelector<T>(`#${id}`) : null);
   const readout = q('edit-readout');
-  if (readout) readout.textContent = readoutText(v);
+  if (readout) { readout.textContent = readoutText(v); readout.setAttribute('aria-busy', v.waiting ? 'true' : 'false'); }
+  // The numbers shown are the last finished preview while a newer one is computed: the slider says so (assistive tech and checks).
+  const busy = q('edit-ratio'); if (busy) busy.setAttribute('aria-busy', v.waiting ? 'true' : 'false');
   const sum = q('editor-summary');
   if (sum) { sum.textContent = headerSummaryText(q('editor-target')?.textContent ?? '', v); sum.title = sum.textContent; }
   const warn = q('edit-warn');
@@ -744,6 +844,9 @@ export interface EditorDock {
   /** Numbers only; a slider drag is never interrupted. */
   patch(view: EditViewState): void;
   setViewMode(mode: ViewMode, view: EditViewState): void;
+  /** Shows the Pivot tool ('pivot') or the view mode's section (null). */
+  setTool(tool: 'pivot' | null, view: EditViewState): void;
+  tool(): 'pivot' | null;
   /** Applies the selection; a non-editable one keeps the previous target and shows the reason. */
   setTarget(selection: SelectionInfo, view: EditViewState, confirmWhole?: boolean): ResolvedTarget;
   setPending(count: number, view: EditViewState): void;
@@ -771,6 +874,7 @@ export function createEditorDock(cb: EditPanelCallbacks, hostEl?: HTMLElement | 
   let pending = 0;
   let uvState: UvEditState | null = null;
   let pivotState: PivotView | null = null;
+  let tool: 'pivot' | null = null;
   const shownTarget = (v: EditViewState): ResolvedTarget =>
     target ?? (v.target === 'mesh' && v.partName ? { key: 'mesh', name: v.partName, reason: null, canConfirmWhole: false } : WHOLE_MODEL_TARGET);
   const render = (v: EditViewState): void => {
@@ -778,7 +882,7 @@ export function createEditorDock(cb: EditPanelCallbacks, hostEl?: HTMLElement | 
     if (!open || !root) return;
     const had = root.contains(document.activeElement) ? (document.activeElement as HTMLElement).id : '';
     const pivotOpen = root.querySelector<HTMLDetailsElement>('#pivot-details')?.open ?? false;
-    root.replaceChildren(renderEditorPanel({ view: v, mode, target: shownTarget(v), pending, uv: uvState, pivot: pivotState, pivotOpen }, cb));
+    root.replaceChildren(renderEditorPanel({ view: v, mode, target: shownTarget(v), pending, uv: uvState, pivot: pivotState, pivotOpen, tool }, cb));
     if (had) root.querySelector<HTMLElement>(`#${had}`)?.focus();
   };
   let opener: HTMLElement | null = null;
@@ -804,6 +908,7 @@ export function createEditorDock(cb: EditPanelCallbacks, hostEl?: HTMLElement | 
       pending = 0;
       uvState = null;
       pivotState = null;
+      tool = null;
       const root = dock();
       root.replaceChildren();
       if (keys) root.removeEventListener('keydown', keys);
@@ -815,7 +920,9 @@ export function createEditorDock(cb: EditPanelCallbacks, hostEl?: HTMLElement | 
     opener: () => opener,
     render,
     patch(v) { const root = dock(); if (open && root) patchEditPanel(root, v, uvState); },
-    setViewMode(m, v) { mode = m; render(v); },
+    setViewMode(m, v) { if (m !== mode) tool = null; mode = m; render(v); },
+    setTool(t, v) { tool = t; render(v); },
+    tool: () => tool,
     setTarget(selection, v, confirmWhole = false) {
       target = resolveTarget(shownTarget(v), selection, confirmWhole);
       render(v);

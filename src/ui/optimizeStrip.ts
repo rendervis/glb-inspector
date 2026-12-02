@@ -12,6 +12,8 @@ import { DOWNLOAD_LABEL, type FocusTarget, type StripModel } from './optimizeStr
 export interface OptimizeStripCallbacks {
   /** The entry button: open the editor for the current view mode. */
   onEditDetail?(): void;
+  /** Undo the last verified change (one level). */
+  onUndo?(): void;
   /** Advanced: remove the Edit mode levels of detail. */
   onClearEdited?(): void;
   /** Kept for callers; the cleanup preset is no longer a main-strip control (cleanup is automatic, see Advanced). */
@@ -183,6 +185,11 @@ export function renderOptimizeStrip(root: HTMLElement, model: StripModel, cb: Op
   if (previewWhy) buttons.append(previewWhy);
   if (model.replaceNote) buttons.append(el('span', { class: 'opt-note', id: 'opt-replace-note' }, model.replaceNote));
   if (model.overrideNote) buttons.append(el('span', { class: 'opt-note opt-note--warn', id: 'opt-override-note', role: 'note' }, model.overrideNote));
+  if (model.canUndo) {
+    const undoButton = el('button', { type: 'button', class: 'btn', id: 'opt-undo', title: 'Bring back the copy from before the last change' }, 'Undo last change');
+    undoButton.addEventListener('click', () => cb.onUndo?.());
+    buttons.append(undoButton);
+  }
   const editButton = el('button', { type: 'button', class: 'btn', id: 'opt-edit-detail', ...(actions.edit.enabled ? {} : { disabled: true, ...(actions.edit.why ? { 'aria-describedby': 'opt-edit-why', title: actions.edit.why } : {}) }) }, actions.edit.label);
   editButton.addEventListener('click', () => cb.onEditDetail?.());
   // Edit detail is a secondary action: it sits below the result, so Create, Download and the result stay visible in a

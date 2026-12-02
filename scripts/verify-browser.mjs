@@ -518,7 +518,9 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 12 * 60 * 1000, body: asy
     await openEdit();
     await setSlider(60);
     const reduced = async () => { const n = await fileNum('Triangles'); return n !== null && n < origTri; };
-    const stable = async (what) => { await until(async () => (await version()) === PREVIEW && (await reduced()), what, 30000); let a = await fileNum('Triangles'); for (let i = 0; i < 10; i++) { await sleep(700); const b = await fileNum('Triangles'); if (b === a) return b; a = b; } return a; };
+    // A preview still being computed keeps showing the previous numbers: wait until the editor says it is done (aria-busy) and the number holds.
+    const idle = () => evalJs(`document.getElementById('edit-ratio')?.getAttribute('aria-busy') !== 'true'`);
+    const stable = async (what) => { await until(async () => (await version()) === PREVIEW && (await reduced()) && (await idle()), what, 60000); let a = await fileNum('Triangles'); for (let i = 0; i < 10; i++) { await sleep(700); const b = await fileNum('Triangles'); if (b === a && (await idle())) return b; a = b; } return a; };
     const tri60 = await stable('preview label with reduced numbers');
     check('Preview: the label reads "Work-in-progress preview (not verified)" and the Whole file numbers are the preview\u2019s (fewer than the original)', tri60 < origTri, `${tri60} vs ${origTri}`);
     check('Preview: Whole file says "Issues are checked when the copy is created."', /Issues are checked when the copy is created\./.test(await text('[data-note="issues-unchecked"]')), await text('[data-scope="file"]'));

@@ -33,6 +33,45 @@ function densityOf(f: UvTargetFacts): { u: number; v: number } | null {
 
 interface Part { mesh: number; name: string; key: string; facts: UvTargetFacts; density: { u: number; v: number } }
 
+/**
+ * "Match to a part": the part being edited takes the scale of the part the user picked. When both have a base-colour texture of known
+ * size their texel density (px/m) is matched; otherwise the UV scale itself (one repeat of the UV checker covers the same metres), so it
+ * also works for parts that only have a colour. Per axis, so the checker squares end up square. An explicit pick is the user's choice:
+ * a baked mapping is not refused here.
+ */
+export function computeMatchToPart(input: { model: SourceModel; buffers: Buffers; mesh: number; reference: number; textureSize(texture: number): { w: number; h: number } | null }): AutoMatchResult {
+  const { model, buffers, mesh, reference } = input;
+  const name = partName(model, mesh), refName = partName(model, reference);
+  const head = { densityPxM: 0, source: 'parts' as const, sourcePart: refName, sourceParts: [refName] };
+  if (mesh === reference) return { reference: head, changed: [], skipped: [{ mesh, name, reason: 'That is the part you are editing. Pick another part to match to.' }] };
+  const t = measureUvTarget({ model, buffers, mesh, textureSize: input.textureSize });
+  const r = measureUvTarget({ model, buffers, mesh: reference, textureSize: input.textureSize });
+  const problem = t.blockReason ?? (!t.worldPerUv ? `${name} has no UV mapping that can be measured.` : null)
+    ?? (!r.worldPerUv ? `${refName} has no UV mapping that can be measured, so there is nothing to match to.` : null);
+  if (problem) return { reference: head, changed: [], skipped: [{ mesh, name, reason: problem }] };
+  const texel = baseTextureKey(model, mesh) !== null && baseTextureKey(model, reference) !== null && !!t.textureSizePx && !!r.textureSizePx;
+  const per = (f: UvTargetFacts) => (texel ? { u: f.textureSizePx!.w / f.worldPerUv!.u, v: f.textureSizePx!.h / f.worldPerUv!.v } : { u: 1 / f.worldPerUv!.u, v: 1 / f.worldPerUv!.v });
+  const dt = per(t), dr = per(r);
+  const target = Math.sqrt(dr.u * dr.v);
+  const scaleU = target / dt.u, scaleV = target / dt.v;
+  const ref = { ...head, densityPxM: target, mode: texel ? ('texel' as const) : ('uv' as const) };
+  if (Math.abs(scaleU - 1) <= 1e-4 && Math.abs(scaleV - 1) <= 1e-4) return { reference: ref, changed: [], skipped: [{ mesh, name, reason: `${name} already has the same scale as ${refName}.` }] };
+  return { reference: ref, changed: [{ mesh, name, scaleU, scaleV, referenceDensityPxM: target, repeatSize: { u: t.worldPerUv!.u / scaleU, v: t.worldPerUv!.v / scaleV } }], skipped: [] };
+}
+
+/** The textured parts Auto-match can use as the reference, with their texel density (px/m). */
+export function autoMatchChoices(input: { model: SourceModel; buffers: Buffers; textureSize(texture: number): { w: number; h: number } | null }): Array<{ mesh: number; name: string; densityPxM: number }> {
+  const out: Array<{ mesh: number; name: string; densityPxM: number }> = [];
+  for (let m = 0; m < input.model.meshes.length; m++) {
+    if (baseTextureKey(input.model, m) === null) continue;
+    const facts = measureUvTarget({ model: input.model, buffers: input.buffers, mesh: m, textureSize: input.textureSize });
+    if (autoMatchSkip(facts, false)) continue;
+    const d = densityOf(facts);
+    if (d) out.push({ mesh: m, name: partName(input.model, m), densityPxM: Math.sqrt(d.u * d.v) });
+  }
+  return out;
+}
+
 export function computeAutoMatch(input: {
   model: SourceModel;
   buffers: Buffers;
@@ -41,6 +80,8 @@ export function computeAutoMatch(input: {
   textureSize(texture: number): { w: number; h: number } | null;
   /** The user chose Edit anyway for the selected part (lifts its baked skip). */
   editAnyway?: boolean;
+  /** Match to this part's texel density instead of the median (null/absent = the median). */
+  reference?: number | null;
 }): AutoMatchResult {
   const { model, buffers, mesh } = input;
   const skipped: AutoMatchResult['skipped'] = [];
@@ -64,7 +105,9 @@ export function computeAutoMatch(input: {
   const pool = mesh === null ? parts : parts.filter((p) => p.mesh !== mesh);
   const sorted = [...pool].sort((x, y) => iso(x) - iso(y));
   let reference: AutoMatchResult['reference'];
-  if (sorted.length === 0) reference = { densityPxM: DEFAULT_TARGET_DENSITY_PX_M, source: 'default' };
+  const chosen = input.reference === null || input.reference === undefined ? null : parts.find((p) => p.mesh === input.reference) ?? null;
+  if (chosen) reference = { densityPxM: iso(chosen), source: 'parts', sourcePart: chosen.name, sourceParts: [chosen.name] };
+  else if (sorted.length === 0) reference = { densityPxM: DEFAULT_TARGET_DENSITY_PX_M, source: 'default' };
   else {
     const mid = sorted.length >> 1;
     const given = sorted.length % 2 ? [sorted[mid]!] : [sorted[mid - 1]!, sorted[mid]!];

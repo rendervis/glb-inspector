@@ -104,7 +104,63 @@ export function simplifyPrimitive(
   }
   // The returned error is relative to the mesh extent; convert to mesh-space units.
   const errorEstimate = err * simplifier.getScale(positions, 3);
-  return { indices: out, triangles: Math.floor(out.length / 3), errorEstimate };
+  const kept = keepWholeParts(indices, positions, out);
+  return { indices: kept, triangles: Math.floor(kept.length / 3), errorEstimate };
+}
+
+/**
+ * A simplification may thin a part, never remove it: a disconnected part of the primitive (a screw, a cap) that has no triangle left
+ * gets its original triangles back. Parts are connected through shared vertex positions, so UV seams and hard edges do not split them.
+ * Verification checks the same rule, so a copy is never blocked for a part the simplifier dropped.
+ */
+const partsCache = new WeakMap<object, Int32Array>();
+/** Part label per vertex (shared positions and triangles connect), computed once per primitive and reused by every preview. */
+function partLabels(original: ArrayLike<number>, positions: ArrayLike<number>): Int32Array {
+  const hit = typeof original === 'object' ? partsCache.get(original as object) : undefined;
+  if (hit && hit.length === Math.floor(positions.length / 3)) return hit;
+  const labels = computePartLabels(original, positions);
+  if (typeof original === 'object') partsCache.set(original as object, labels);
+  return labels;
+}
+/** Computes and caches the part labels of a primitive ahead of the first preview (the editor's load), so dragging stays fast. */
+export function warmWholeParts(original: ArrayLike<number>, positions: ArrayLike<number>): void { partLabels(original, positions); }
+export function keepWholeParts(original: ArrayLike<number>, positions: ArrayLike<number>, simplified: Uint32Array): Uint32Array {
+  const label = partLabels(original, positions);
+  const vc = label.length;
+  const alive = new Uint8Array(vc);
+  for (let i = 0; i < simplified.length; i++) { const v = simplified[i]!; if (v < vc) alive[label[v]!] = 1; }
+  const n = Math.floor(original.length / 3);
+  let missing = 0;
+  for (let t = 0; t < n; t++) { const a = original[t * 3]!; if (a < vc && !alive[label[a]!]) missing++; }
+  if (missing === 0) return simplified;
+  const out = new Uint32Array(simplified.length + missing * 3);
+  out.set(simplified, 0);
+  let o = simplified.length;
+  for (let t = 0; t < n; t++) { const a = original[t * 3]!; if (a < vc && !alive[label[a]!]) { out[o++] = a; out[o++] = original[t * 3 + 1]!; out[o++] = original[t * 3 + 2]!; } }
+  return out;
+}
+function computePartLabels(original: ArrayLike<number>, positions: ArrayLike<number>): Int32Array {
+  const vc = Math.floor(positions.length / 3);
+  const parent = new Int32Array(vc);
+  for (let i = 0; i < vc; i++) parent[i] = i;
+  const find = (x: number): number => { while (parent[x] !== x) { parent[x] = parent[parent[x]!]!; x = parent[x]!; } return x; };
+  const unite = (a: number, b: number) => { const ra = find(a), rb = find(b); if (ra !== rb) parent[ra] = rb; };
+  // Weld equal positions with a numeric hash (no string keys): bucket head per hash, chain per vertex, exact comparison on a hit.
+  const size = 1 << Math.max(10, Math.ceil(Math.log2(vc * 2 + 1)));
+  const head = new Int32Array(size).fill(-1), next = new Int32Array(vc).fill(-1);
+  const f = new Float32Array(3), u = new Uint32Array(f.buffer);
+  for (let v = 0; v < vc; v++) {
+    f[0] = positions[v * 3]!; f[1] = positions[v * 3 + 1]!; f[2] = positions[v * 3 + 2]!;
+    const h = (Math.imul(u[0]!, 73856093) ^ Math.imul(u[1]!, 19349663) ^ Math.imul(u[2]!, 83492791)) & (size - 1);
+    let w = head[h]!;
+    while (w >= 0 && !(positions[w * 3] === positions[v * 3] && positions[w * 3 + 1] === positions[v * 3 + 1] && positions[w * 3 + 2] === positions[v * 3 + 2])) w = next[w]!;
+    if (w >= 0) unite(v, w); else { next[v] = head[h]!; head[h] = v; }
+  }
+  const n = Math.floor(original.length / 3);
+  for (let t = 0; t < n; t++) { const a = original[t * 3]!, b = original[t * 3 + 1]!, c = original[t * 3 + 2]!; if (a < vc && b < vc && c < vc) { unite(a, b); unite(a, c); } }
+  const label = new Int32Array(vc);
+  for (let v = 0; v < vc; v++) label[v] = find(v);
+  return label;
 }
 
 export interface SimplifyToDeviationResult {

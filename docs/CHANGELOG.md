@@ -2,6 +2,19 @@
 
 Folder snapshots of each step are kept next to the project in `GLB-Inspector-checkpoints/` (this folder is not a git repository, so the snapshots are the version checkpoints).
 
+## 0.6.3
+
+- One app state (zustand): the selection, the shown version and the view mode live in one store; the highlight, the object list, the selection label and the inspector are derived from it, so they can no longer drift apart (selection lost after Apply, highlight gone in the editor).
+- Click a part in the 3D view to select it.
+- Editor Apply applies only your edits; Budgets apply on "Optimize", with a note when they would redo a hand edit.
+- A hand triangle reduction is applied exactly as previewed (it was dropped when above the shape limit); verification allows that part exactly its measured change.
+- Simplification never removes a whole small part (a screw, a cap); the preview uses the same rule.
+- Edit tab: tool row Reduce triangles / UV mapping / Pivot. Pivot is its own tool and shows where the pivot is now.
+- UV: "Match to a part…" gives the edited part the scale of a part picked in the 3D view or the list (texel density with textures, otherwise the same UV checker size). Auto-match says why it cannot run.
+- Undo last change (one level). A failed Apply reopens the editor with your edits and names what failed.
+- Replacing a copy that holds hand edits asks first. A page left open across a deploy refuses to run and asks for a reload.
+- Directional texel density, tangents derived from geometry and edited UVs, removed-part detection in verification, explicit edits with cleanup off.
+
 ## 0.6.2 — editor round 2
 Spec `editor-ux-fixes` (round 2). Checkpoint: `v8.4-editor-round2`.
 - **Editor starts from the shown version.** Opening the editor from the Original or from the optimized copy edits what is on screen.

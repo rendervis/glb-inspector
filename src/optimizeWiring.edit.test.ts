@@ -104,7 +104,7 @@ async function mount(mode: ViewMode = 'wireframe', metrics: unknown = null) {
   const selection = new SelectionStore();
   const analysis = { getState: () => ({ status: 'done', measurements: { outcomes: {}, metrics } }), subscribe: () => () => undefined } as unknown as AnalysisSession;
   const wiring = setupOptimize({ controller: c.controller as unknown as InspectorController, analysis, budgets: () => DEFAULT_BUDGETS, inspector, toast: vi.fn(), onVariantChange: vi.fn(), selection, viewMode: () => mode, simplifyRunner: w.runner });
-  const start = vi.spyOn(wiring.session, 'start').mockReturnValue({ started: false } as never);
+  const start = vi.spyOn(wiring.session, 'start').mockReturnValue({ started: true } as never);
   const open = async () => { q<HTMLButtonElement>('opt-edit-detail')!.click(); await flush(); };
   const drag = (percent: number) => { const s = q<HTMLInputElement>('edit-ratio')!; s.value = String(percent); s.dispatchEvent(new Event('input')); };
   const live = () => (window as unknown as { __optimizeDebug: { liveWorkers(): number } }).__optimizeDebug.liveWorkers();

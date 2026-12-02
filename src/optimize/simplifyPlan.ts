@@ -81,12 +81,11 @@ export function makeSimplifyFunction(simplifier: MeshoptSimplifierLike, settings
         const input = inputOf(mesh, p);
         const r = simplifyPrimitive(input, ratio, simplifier);
         if (r.triangles >= Math.floor(p.indices.length / 3)) return { indices: p.indices, triangles: r.triangles, deviationM: 0 };
-        const d = measure(input, r.indices);
-        if (d > target) { over = true; return { indices: p.indices, triangles: Infinity, deviationM: 0 }; }
-        return { indices: r.indices, triangles: r.triangles, deviationM: d };
+        // The user chose this level in the editor, seeing the result and its measured shape change: it is applied as asked.
+        return { indices: r.indices, triangles: r.triangles, deviationM: measure(input, r.indices) };
       });
-      if (over) skipped.push({ mesh: mesh.mesh, reason: `a ${Math.round(ratio * 100)}% level of detail would change its shape by more than ${fmtMm(limit)} mm` });
-      else if (c) take(c);
+      void over;
+      if (c) { take(c); for (const p of parts) if (p.mesh === mesh.mesh) p.explicit = true; }
     }
 
     // 2. budget

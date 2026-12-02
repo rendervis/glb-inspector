@@ -97,6 +97,7 @@ describe('dock setPivot', () => {
     document.body.append(dock.content());
     const v: EditViewState = { ...OFF_VIEW, phase: 'active' };
     dock.open(v);
+    dock.setTool('pivot', v); // Pivot is its own tool in the Edit tab
     return { dock, v, root: dock.content() };
   };
 
@@ -123,6 +124,6 @@ describe('dock setPivot', () => {
     expect(root.querySelector<HTMLDetailsElement>('#pivot-details')!.open).toBe(true);
     dock.setViewMode('normals', v);
     expect(root.querySelector('#pivot-anchor')).toBeNull();
-    expect(root.querySelector<HTMLElement>('#editor-pivot')!.hidden).toBe(true);
+    expect(root.querySelector('#editor-pivot')).toBeNull();
   });
 });

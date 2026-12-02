@@ -5,7 +5,7 @@
  */
 import { limitValue, formatLimit } from '../safety/limits';
 import { prepareDeviationSurface, shapeDeviation, type PreparedSurface } from './shapeDeviation';
-import { MIN_RATIO, simplifyPrimitive, type MeshoptSimplifierLike } from './simplify';
+import { MIN_RATIO, simplifyPrimitive, warmWholeParts, type MeshoptSimplifierLike } from './simplify';
 import type { SimplifyLoadMesh, SimplifyPreviewMesh, SimplifyReply, SimplifyRequest, SimplifySkippedPrimitive } from './simplifyProtocol';
 
 export interface SimplifyCoreOptions {
@@ -60,6 +60,7 @@ export function createSimplifyCore(simplifier: MeshoptSimplifierLike, options: S
     fixedTriangles = message.fixedTriangles;
     for (const m of message.meshes) {
       meshes.set(m.mesh, m);
+      for (const p of eligible(m)) warmWholeParts(p.indices, p.positions); // once here, not on the first slider move
       for (const p of m.primitives) if (p.skipped !== undefined) skipped.push({ mesh: m.mesh, prim: p.prim, reason: p.skipped });
     }
     const rendered = fixedTriangles + [...meshes.values()].reduce((n, m) => n + eligibleOf(m) * m.drawCount, 0);
@@ -100,7 +101,7 @@ export function createSimplifyCore(simplifier: MeshoptSimplifierLike, options: S
         const r = simplifyPrimitive({ positions: p.positions, indices: p.indices, ...(p.normals ? { normals: p.normals } : {}), ...(p.uv0 ? { uvs: [p.uv0] } : {}), worldScale: m.worldScale }, ratio, simplifier);
         if (r.triangles >= from || r.triangles === 0) { prims.push({ prim: p.prim, indices: p.indices.slice() }); continue; }
         const original = originalOf(p, m.worldScale);
-        const d = shapeDeviation(original.surface, { positions: original.surface.positions, indices: r.indices }, {}, original);
+        const d = shapeDeviation(original.surface, { positions: original.surface.positions, indices: r.indices }, { vertices: false }, original); // live: fast
         max = Math.max(max, d.maxM);
         p99 = Math.max(p99, d.p99M);
         removedRendered += (from - r.triangles) * m.drawCount;

@@ -122,11 +122,18 @@ export interface UvEditState {
   match: UvMatchState | null;
   /** The whole model is the target: the manual controls are off (they work per part), Auto-match works on every tiled part. */
   wholeModel?: boolean;
+  /** "Match to a part" is waiting for the user to click the part to match to (in the viewer or the object list). */
+  picking?: boolean;
+  /** Parts Auto-match can match to (textured, measurable), with their texel density. */
+  matchChoices?: ReadonlyArray<{ mesh: number; name: string; densityPxM: number }>;
+  /** Why Auto-match cannot change this part (no base-colour texture, size unknown, refused), shown next to the button; null = it can. */
+  autoSkip?: string | null;
 }
 
 /** Result of Auto-match texture scale over the tiled parts that share a texture (Requirements 14.2, 14.3, 14.8). */
 export interface AutoMatchResult {
-  reference: { densityPxM: number; source: 'default' | 'parts'; sourcePart?: string; sourceParts?: string[] };
+  /** `mode` is set by "Match to a part": 'texel' matched texel density (px/m), 'uv' matched the UV scale (same checker size). */
+  reference: { densityPxM: number; source: 'default' | 'parts'; sourcePart?: string; sourceParts?: string[]; mode?: 'texel' | 'uv' };
   /** `referenceDensityPxM` is the density this part was matched to (it differs between texture groups). */
   changed: { mesh: number; name: string; scaleU: number; scaleV: number; repeatSize: { u: number; v: number }; referenceDensityPxM?: number }[];
   skipped: { mesh: number; name: string; reason: string }[];

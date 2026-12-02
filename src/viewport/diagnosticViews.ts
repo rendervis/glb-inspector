@@ -8,7 +8,7 @@ export const VIEW_MODES: ReadonlyArray<{ id: ViewMode; label: string; hint: stri
   { id: 'material', label: 'Material', hint: 'The model\u2019s own materials.' },
   { id: 'wireframe', label: 'Wireframe', hint: 'Triangle edges. Dense areas show where the triangle budget goes.' },
   { id: 'normals', label: 'Normals', hint: 'Colour shows the surface direction (red X, green Y, blue Z). Faces drawn from one side only: a face that disappears may be inverted.' },
-  { id: 'uv', label: 'UV checker', hint: 'A test pattern mapped through UV set 0. Stretched or smeared squares mean distorted UVs; a flat colour means no UVs.' },
+  { id: 'uv', label: 'UV checker', hint: 'A test pattern mapped through UV set 0. Stretched or smeared squares mean distorted UVs. The small orange, violet and teal squares mark the corners of each repeat of the pattern (top-left, top-right, bottom-left), so flips and rotations show. A part drawn in one single colour has no UVs.' },
 ];
 
 /** A 512 px checker with corner markers (orange top-left, violet top-right, teal bottom-left) so flips and rotations are visible. */

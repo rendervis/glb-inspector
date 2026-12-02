@@ -1,4 +1,16 @@
-import { rmSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
+
+/** One id per build: embedded in the app and written to dist/version.json, so an open page can tell that a newer build was deployed. */
+const BUILD_ID = new Date().toISOString();
+function writeVersion(): Plugin {
+  let outDir = "dist";
+  return {
+    name: "write-version",
+    apply: "build",
+    configResolved(config) { outDir = join(config.root, config.build.outDir); },
+    closeBundle() { writeFileSync(join(outDir, "version.json"), JSON.stringify({ build: BUILD_ID })); },
+  };
+}
 import { join, resolve } from "node:path";
 import { defineConfig, type Plugin } from "vite";
 
@@ -22,7 +34,8 @@ function removeSourceArtwork(): Plugin {
 
 export default defineConfig({
   publicDir: "public",
-  plugins: [removeSourceArtwork()],
+  plugins: [removeSourceArtwork(), writeVersion()],
+  define: { __BUILD_ID__: JSON.stringify(process.env.NODE_ENV === "production" || process.argv.includes("build") ? BUILD_ID : "dev") },
   resolve: {
     // See src/optimize/transform/stubs/ndarray-pixels.ts: keeps sharp and the canvas decoder out of the bundle.
     alias: { "ndarray-pixels": resolve(__dirname, "src/optimize/transform/stubs/ndarray-pixels.ts") },

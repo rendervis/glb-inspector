@@ -3,7 +3,6 @@
 import './style.css';
 import { AnalysisSession } from './analysisSession';
 import { nodeTarget } from './analysis/targets';
-import type { SourceModel } from './analysis/source';
 import { sourceModelFor } from './analysis/sourceFromBuffer';
 import { startWorkerAnalysis } from './analysis/workerRunner';
 import type { Target } from './analysis/types';
@@ -20,7 +19,6 @@ import { bindModelDisplay } from './modelBinding';
 import { buildReport, reportFileName, reportHtmlFileName, serializeReport } from './report';
 import { reportHtml } from './reportHtml';
 import { carriesOver, locateTarget } from './locate';
-import type { ShownModel } from './inspectionContext';
 import { LocalStorageSettingsRepository } from './localStorageSettings';
 import { DEFAULT_BUDGETS, createSettings, type BudgetKey, type Budgets } from './settings';
 import { currentDestination, setDestination, subscribeDestination } from './destinationState';
@@ -32,6 +30,9 @@ import { createMobileTabs } from './ui/mobileTabs';
 import { Hierarchy } from './ui/hierarchy';
 import { InspectorView, OBJECT_NOT_IN_VERSION } from './ui/inspectorView';
 import { SelectionStore, selectedNode } from './ui/selection';
+import { createAppStore } from './appStore';
+import { watchBuild } from './buildVersion';
+import { targetKey } from './analysis/targets';
 import { renderSummary } from './ui/summaryView';
 import { BLOCKED_EXPLANATION } from './blockedExplanation';
 import { setupOptimize } from './optimizeWiring';
@@ -67,7 +68,9 @@ const modeHint = byId('mode-hint');
 const settings = createSettings(new LocalStorageSettingsRepository());
 let budgets: Budgets = { ...DEFAULT_BUDGETS };
 let optimize: ReturnType<typeof setupOptimize> | null = null;
-const selection = new SelectionStore();
+/** The one source of truth for the shell (selection, view mode, revision of the external sources); see appStore.ts. */
+const appStore = createAppStore();
+const selection = new SelectionStore(appStore);
 const controller = new InspectorController(createGltfParser(), { decompress: workerDecompressRunner });
 const session = new AnalysisSession(startWorkerAnalysis, { deadlineMs: resolveAnalysisDeadlineMs(location.search) });
 // Order matters: the session reacts to a new file first, so the UI never pairs a new file with the previous file's analysis.
@@ -192,6 +195,7 @@ function renderModeButtons(): void {
 function setMode(mode: ViewMode, focus = false): void {
   if (!viewer || !previewAvailable()) return;
   viewer.setViewMode(mode);
+  appStore.getState().setViewMode(mode);
   for (const button of byId('view-modes').querySelectorAll<HTMLButtonElement>('.view-mode')) {
     const active = button.dataset.mode === mode;
     button.setAttribute('aria-checked', String(active));
@@ -216,11 +220,56 @@ function renderControls(): void {
   selectionLabel.textContent = target ? `Selected: ${target.label}${locateNote ? `. ${locateNote}` : ''}` : '';
 }
 
+/** Every change the screen depends on goes through the store; the store's one subscriber (sync) derives the screen. */
 function refresh(): void {
+  appStore.getState().touch();
+}
+
+let syncing = false;
+let again = false;
+let highlightKey: { key: string | null; index: unknown } = { key: null, index: null };
+/**
+ * The single derivation of the screen from the store and the sources it points at. Idempotent: it can run after any change, in any
+ * order, and always draws the same result for the same state, so no view can keep a stale selection or a stale shown version.
+ */
+function sync(): void {
+  if (syncing) { again = true; return; }
+  syncing = true;
+  try {
+    do { again = false; syncOnce(); } while (again);
+  } finally { syncing = false; }
+}
+function syncOnce(): void {
+  const s = appStore.getState();
+  const context = shownContext();
+  // 1. The selection follows the version on screen: same node (index and name) is kept, anything else is dropped with the reason.
+  if (s.selection && s.selection.source !== context.source) {
+    if (carriesOver(s.selection.target, s.selection.source, context.source)) s.rebase(context.source);
+    else s.drop(OBJECT_NOT_IN_VERSION);
+    return; // the store changed: sync runs again with the new selection
+  }
+  const notice = s.notice;
+  if (notice !== null) { s.takeNotice(); toastMessage(notice); return; }
+  // 2. The highlight is resolved against the scene on screen (Original, copy or the editor's working preview).
+  const target = s.selection?.target ?? null;
+  const index = context.state.status === 'ready' ? context.state.model.index : null;
+  const key = target ? targetKey(target) : null;
+  if (!viewer || !index || !target) { locateNote = null; if (highlightKey.key !== null || highlightKey.index !== index) viewer?.highlight([]); }
+  else if (highlightKey.key !== key || highlightKey.index !== index) {
+    const r = locateTarget({ target, selectionModel: context.shown, shown: context.shown, index, source: context.source });
+    viewer.highlight(r.status === 'found' ? r.objects : []);
+    locateNote = r.status === 'missing' ? r.message : null;
+  }
+  highlightKey = { key: viewer && index && target ? key : null, index };
+  // 3. Everything else.
+  render(context);
+}
+appStore.subscribe(() => sync());
+
+function render(context = shownContext()): void {
   const t0 = performance.now();
   const state = controller.getState();
   const analysis = session.getState();
-  const context = shownContext();
   const inspection = currentInspection();
   const source = context.source;
   app.dataset.state = state.status;
@@ -234,6 +283,7 @@ function refresh(): void {
   renderSummary(byId('summary'), inspection, context.analysis);
   // The tabs, the tree and the report follow the Original / Optimized choice; the context line says which one they show.
   syncHierarchy(source);
+  hierarchy.setSelected(selectedNode(selection.get()));
   inspector.update({ inspection, source, selected: selection.get(), analysis: context.analysis, previewAvailable: previewAvailable(), contextLine: context.contextLine, shown: context.shown,
     shownVersion: context.shownVersion, versionLabel: context.versionLabel, previewNumbers: context.previewNumbers, numbersBeingMeasured: context.numbersBeingMeasured, issuesChecked: context.shown !== 'preview' });
   exportButton.textContent = context.exportLabel;
@@ -260,49 +310,15 @@ function dimensionModeFromToggle(): DimensionMode {
   return boundsToggle.checked ? 'all' : 'height';
 }
 
-/** The model the current selection's indices belong to. */
-let selectionModel: ShownModel = 'original';
-/** The source model the selection's indices were taken from (compared by node index and name when the version changes). */
-let selectionSource: SourceModel | null = null;
-/** Set when the selected target has no object in the copy; shown in the selection label. */
+/** Set by sync when the selected target has no object in the version on screen; shown in the selection label. */
 let locateNote: string | null = null;
-
-function applyHighlight(): void {
-  locateNote = null;
-  const target = selection.get();
-  const context = shownContext();
-  if (!viewer || context.state.status !== 'ready' || !target) { viewer?.highlight([]); return; }
-  const result = locateTarget({ target, selectionModel, shown: context.shown, index: context.state.model.index, source: context.source });
-  if (result.status === 'found') { viewer.highlight(result.objects); return; }
-  viewer.highlight([]);
-  if (result.status === 'missing') locateNote = result.message;
-  else selection.set(null); // a selection from the other model is never resolved here
-}
-
-/** D2: a version switch keeps the selection when the same node (index and name) is in the shown version, and drops it with the reason otherwise. */
-function reconcileSelection(): void {
-  const target = selection.get();
-  if (!target) return;
-  const context = shownContext();
-  if (carriesOver(target, selectionSource, context.source)) {
-    selectionModel = context.shown;
-    selectionSource = context.source;
-    applyHighlight();
-    return;
-  }
-  selection.set(null);
-  toastMessage(OBJECT_NOT_IN_VERSION);
-}
 
 // ---- selection ----------------------------------------------------------------------------------------------------------------
 const tabs = createMobileTabs({ workspace, inspector: byId('inspector') });
 
 /** Selects a target of the model the tabs show. Returns false when it has no object in the optimized copy. */
 function select(target: Target | null, frame: boolean): boolean {
-  const context = shownContext();
-  selectionModel = context.shown;
-  selectionSource = context.source;
-  selection.set(target);
+  appStore.getState().select(target, shownContext().source); // sync runs at once: the highlight and locateNote are current below
   if (target && locateNote) { toastMessage(locateNote); return false; }
   if (target && frame) {
     viewer?.frameSelection();
@@ -311,11 +327,6 @@ function select(target: Target | null, frame: boolean): boolean {
   return true;
 }
 
-selection.subscribe((target) => {
-  applyHighlight();
-  hierarchy.setSelected(selectedNode(target));
-  refresh();
-});
 
 const menus = wireMenus([byId<HTMLDetailsElement>('samples-menu'), byId<HTMLDetailsElement>('export-menu')]);
 
@@ -342,7 +353,7 @@ function syncHierarchy(source: ReturnType<typeof currentSource>): void {
   hierarchy.setModel(source);
 }
 controller.subscribe((state) => {
-  selection.set(null);
+  appStore.getState().select(null, null); // a new file (or none): nothing from the previous one stays selected
   syncHierarchy(currentSource());
   setMode('material');
   if (state.status === 'ready') applyBounds(); else viewer?.setBounds(null);
@@ -373,9 +384,12 @@ const syncScan = () => {
   if (run?.status === 'running') { app.dataset.optimize = 'running'; app.style.setProperty('--analysis-fraction', String(Math.min(1, Math.max(0, run.fraction)))); }
   else { delete app.dataset.optimize; app.style.setProperty('--analysis-fraction', String(scanLine(session.getState()).fraction)); }
 };
-optimize = setupOptimize({ controller, analysis: session, budgets: () => budgets, toast: toastMessage, onVariantChange: () => { reconcileSelection(); applyBounds(); refresh(); }, previewRendering: () => viewer !== null && !viewer.contextLost, selection, inspector, viewMode: () => viewer?.viewMode ?? 'material', showViewMode: (mode) => setMode(mode), originMarker: (on) => viewer?.setOriginMarker(on), reframe: () => viewer?.frameModelWithOrigin() });
+optimize = setupOptimize({ controller, analysis: session, budgets: () => budgets, toast: toastMessage, onVariantChange: () => { applyBounds(); refresh(); }, previewRendering: () => viewer !== null && !viewer.contextLost, selection, inspector, viewMode: () => viewer?.viewMode ?? 'material', showViewMode: (mode) => setMode(mode), originMarker: (on) => viewer?.setOriginMarker(on), pickCursor: (on) => viewer?.setPickCursor(on), reframe: () => viewer?.frameModelWithOrigin() });
 optimize.session.subscribe(syncScan);
 optimize.subscribePreviewNumbers(() => refresh());
+// The viewer's scene changes whenever a copy or the editor's working preview is attached or removed: one more revision, and sync
+// resolves the selection and the highlight against the new scene.
+controller.subscribePreview(() => refresh());
 // The header art is decorative: if its image cannot load, the slot is removed instead of showing a broken image.
 byId('header-art').querySelector('img')?.addEventListener('error', () => byId('header-art').remove());
 // ---- wiring --------------------------------------------------------------------------------------------------------------------
@@ -391,6 +405,24 @@ byId('recreate-viewer-btn').addEventListener('click', () => {
   if (controller.getState().status === 'ready') { applyBounds(); setMode('material'); }
   refresh();
 });
+// Click a part in the 3D view to select it (the same selection as the Objects list). A drag orbits the camera and selects nothing;
+// a click on empty space clears the selection.
+{
+  const canvas = byId('viewer-canvas');
+  let down: { x: number; y: number; t: number } | null = null;
+  canvas.addEventListener('pointerdown', (e) => { down = e.button === 0 ? { x: e.clientX, y: e.clientY, t: performance.now() } : null; });
+  canvas.addEventListener('pointerup', (e) => {
+    const d = down;
+    down = null;
+    if (!d || e.button !== 0 || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 5 || performance.now() - d.t > 600) return;
+    const context = shownContext();
+    if (!viewer || context.state.status !== 'ready' || !context.source) return;
+    const prims = context.state.model.index.primitives;
+    const hit = viewer.pickAt(e.clientX, e.clientY, prims.map((p) => p.object));
+    const entry = hit ? prims.find((p) => p.object === hit) : undefined;
+    select(entry && entry.node !== null ? nodeTarget(context.source, entry.node) : null, false);
+  });
+}
 frameModelButton.addEventListener('click', () => viewer?.frameModel());
 frameSelectionButton.addEventListener('click', () => viewer?.frameSelection());
 clearSelectionButton.addEventListener('click', () => select(null, false));
@@ -479,6 +511,7 @@ pane.addEventListener('drop', (event) => {
   if (files && files.length > 0) openFile(files[0]!, files.length);
 });
 
+watchBuild();
 renderModeButtons();
 hierarchy.setModel(null);
 refresh();

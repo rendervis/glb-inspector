@@ -19,6 +19,10 @@ export interface ShapeDeviation {
 export interface ShapeDeviationOptions {
   /** Samples per surface. Default min(20000, 4 × triangles). */
   samples?: number;
+  /** Also measure every vertex of both surfaces (default true). The live preview turns it off: it is the costly part, and the
+   *  simplifier already keeps every small part (keepWholeParts), which is what the vertex pass exists to catch. Runs and
+   *  verification keep it on. */
+  vertices?: boolean;
   seed?: number;
 }
 
@@ -391,6 +395,7 @@ export function shapeDeviation(
   all.sort();
   const idx = Math.min(all.length - 1, Math.max(0, Math.ceil(0.99 * all.length) - 1));
   // Every vertex of each surface against the other surface: the maximum then covers parts too small to receive an area sample.
+  if (options.vertices === false) return { maxM: max, p99M: all[idx]!, meanM: sum / all.length, samplesA, samplesB };
   const vA = reuse && prepared!.vertices ? prepared!.vertices : surfaceVertices(a);
   const vB = surfaceVertices(b);
   const dVA = vA.length ? nearestDistances(vA, b) : new Float64Array(0);

@@ -583,7 +583,7 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 20 * 60 * 1000, body: asy
   const openEditor = async () => {
     await click('#opt-edit-detail');
     await until(async () => (await editPhase()) === 'active', 'edit mode active', 30000);
-    await evalJs(`document.getElementById('pivot-details').open = true`);
+    await click('#edit-tool-pivot'); // Pivot is its own tool in the Edit tab (its group opens with it)
     await sleep(400);
   };
   const leaveEditor = async () => { await click('#edit-discard'); await until(async () => (await editPhase()) === 'off', 'edit mode closed', 15000); await sleep(400); };
@@ -611,7 +611,8 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 20 * 60 * 1000, body: asy
     const want = anchorPoint(kind, sideBounds, custom).map((a) => -a); // the change with a zero Move
     // (a) choose only: the shown change and the origin marker are there before Apply; Discard restores everything
     await openEditor();
-    if (kind === 'floor') check('Pivot: Keep original is the default choice and nothing is pending (marker hidden)', (await evalJs(`document.getElementById('pivot-anchor-keep').checked`)) === true && (await markerOn()) === false && /^Pivot: Keep original$/.test(await text('#pivot-summary')), await text('#pivot-summary'));
+    // nothing pending; the open Pivot tool shows the origin marker where the pivot is now (it is hidden again on Discard, checked below)
+    if (kind === 'floor') check('Pivot: Keep original is the default choice, nothing is pending, and the open Pivot tool shows the origin marker', (await evalJs(`document.getElementById('pivot-anchor-keep').checked`)) === true && (await markerOn()) === true && /^Pivot: Keep original$/.test(await text('#pivot-summary')) && /Pivot now:/.test(await text('#pivot-where')), await text('#pivot-summary'));
     const base = await boxNow();
     await click(`#pivot-anchor-${kind}`);
     if (kind === 'custom') await setVec('pivot-custom', custom);
@@ -902,10 +903,13 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 20 * 60 * 1000, body: asy
     await setTriangleLimit(400);
     await uvEditorOpen('DenseTop');
     const typed = await uvTypeEdit({ scaleU: 1.5, rotationDeg: 0, offsetU: 0, offsetV: 0.3 });
-    await apply();
+    await apply(); // the editor's Apply applies only the UV edit
+    await click('#opt-preview'); // "Optimize" applies the Budgets triangle limit to the copy
+    await waitOpt('done', 300000);
+    await sleep(500);
     const dl = await readCopy('UV flow (c)');
     check('UV flow (c): "What was done" lists both the simplification and the UV change', /Simplified/.test(await text('#opt-explain')) && /UV mapping changed/.test(await text('#opt-explain')), (await text('#opt-explain')).slice(0, 300));
-    await reopenCheck('UV flow (c) UV edit + Budgets simplification, one Apply', dl, { edits: { DenseTop: typed }, trianglesAtMost: 400 });
+    await reopenCheck('UV flow (c) UV edit (Apply) + Budgets simplification (Optimize)', dl, { edits: { DenseTop: typed }, trianglesAtMost: 400 });
     await setTriangleLimit(Number(defaultTriangleLimit));
   }
   // (d) a UV edit applied in one run, then a simplification in a later "Optimize" run from the copy
@@ -946,9 +950,9 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 20 * 60 * 1000, body: asy
     const after = await shot('opt-automatch-after');
     const changed = diffFraction(before, after, area);
     const listed = await text('#uv-match-changed');
-    check('Auto-match: one click lists both parts as changed (reference = group median 896 px/m) and the Working_Preview changes', /TiledQuad/.test(listed) && /DenseTop/.test(listed) && /896 px\/m/.test(await text('#uv-match-reference')) && changed > 0.001, `${(changed * 100).toFixed(2)}% | ${listed.replace(/\s+/g, ' ')} | ${await text('#uv-match-reference')}`);
+    check('Auto-match: one click changes only the selected part (reference = the other part, DenseTop 512 px/m) and the Working_Preview changes', /TiledQuad/.test(listed) && !/DenseTop:/.test(listed) && /512 px\/m/.test(await text('#uv-match-reference')) && /DenseTop/.test(await text('#uv-match-reference')) && changed > 0.001, `${(changed * 100).toFixed(2)}% | ${listed.replace(/\s+/g, ' ')} | ${await text('#uv-match-reference')}`);
     const quadScale = await uvNumber('uv-scale-u');
-    check('Auto-match: the selected part (TiledQuad, 1280 px/m) gets scale 0.7 in the panel', Math.abs(quadScale - 0.7) < 0.005, String(quadScale));
+    check('Auto-match: the selected part (TiledQuad, 1280 px/m) gets scale 0.4 (512 / 1280) in the panel', Math.abs(quadScale - 0.4) < 0.005, String(quadScale));
     const rowsMid = await evalJs(`JSON.stringify([...document.querySelectorAll('#opt-comparison tbody tr')].map((tr) => tr.textContent.replace(/\\s+/g, ' ').trim()))`);
     // While editing, the status line says the preview is not verified; the copy itself (its measured rows, the session state) stays as it was.
     check('Auto-match: before Apply the copy is unchanged (same measured stats rows, no new download, the session still holds the same verified copy) and the status says the preview is not verified', JSON.parse(rowsA).length > 0 && rowsMid === rowsA && /Copy ready/.test(statusA) && /preview is not verified/.test(await text('#opt-status')) && (await evalJs('window.__downloads.length')) === downloadsA && (await optState()) === 'done', `${rowsMid === rowsA} | ${statusA} -> ${await text('#opt-status')}`);
@@ -965,8 +969,8 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 20 * 60 * 1000, body: asy
     await apply();
     const copyB = await readCopy('Auto-match');
     check('Auto-match: after Apply the copy changed (download bytes differ from the first copy)', sha(copyB.bytes) !== sha(copyA.bytes));
-    const s = { quad: 896 / 1280, dense: 896 / 512 };
-    await reopenCheck('Auto-match Apply', copyB, { edits: { TiledQuad: { ...IDENT, scaleU: s.quad, scaleV: s.quad }, DenseTop: { ...IDENT, scaleU: s.dense, scaleV: s.dense } }, trianglesExactly: 802 });
+    const s = 512 / 1280;
+    await reopenCheck('Auto-match Apply', copyB, { edits: { TiledQuad: { ...IDENT, scaleU: s, scaleV: s } }, trianglesExactly: 802 });
   }
 
   // ---- 14. Version rules in the browser (task 29.3, requirement 17.13) -----------------------------------------------------------------

@@ -8,7 +8,7 @@ import type { InspectorController, OptimizedPreview, PreviewVariant } from './co
 import { setupOptimize } from './optimizeWiring';
 import type { WorkerPort } from './optimize/protocol';
 import type { SimplifyReply, SimplifyRequest, SimplifyRunner } from './optimize/simplifyProtocol';
-import { computeAutoMatch } from './optimize/autoMatch';
+import { autoMatchChoices, computeAutoMatch, computeMatchToPart } from './optimize/autoMatch';
 import { readSourceModel } from './analysis/source';
 import { resolveBuffers } from './analysis/accessors';
 import { parseGlbContainer } from './glb';
@@ -172,6 +172,27 @@ describe('computeAutoMatch', () => {
     const bc = same.container.binChunk!;
     const r = computeAutoMatch({ model: readSourceModel(same.container.json), buffers: resolveBuffers(same.container.json, new Uint8Array(g.slice(bc.offset, bc.offset + bc.length))), mesh: null, textureSize: ctx.textureSize });
     expect(r.changed).toEqual([]);
+  });
+
+  it('matches the selected part to a CHOSEN reference part, and lists the parts that can be one', () => {
+    const r = computeAutoMatch({ ...ctx, mesh: 0, reference: 1 }); // Top (2048) to Leg (4096)
+    expect(r.reference.sourcePart).toBe('Leg');
+    expect(r.changed.map((c) => c.name)).toEqual(['Top']);
+    expect(2048 * r.changed[0]!.scaleU).toBeCloseTo(4096);
+    expect(autoMatchChoices(ctx).map((c) => c.name)).toEqual(['Top', 'Leg', 'Lone']); // Atlas is baked: not a reference
+  });
+
+  it('Match to a part works without textures: the edited part gets the picked part\'s UV checker size', () => {
+    const g = makeGlb(EXTENTS, false); // material 0 has no base-colour texture
+    const p = parseGlbContainer(g);
+    if (!p.ok) throw new Error('fixture');
+    const bc = p.container.binChunk!;
+    const c = { model: readSourceModel(p.container.json), buffers: resolveBuffers(p.container.json, new Uint8Array(g.slice(bc.offset, bc.offset + bc.length))), textureSize: ctx.textureSize };
+    const r = computeMatchToPart({ ...c, mesh: 0, reference: 1 }); // Top: 0.5 m per UV unit, Leg: 0.25 m
+    expect(r.reference.mode).toBe('uv');
+    expect(r.changed[0]!.scaleU).toBeCloseTo(2);
+    expect(r.changed[0]!.repeatSize.u).toBeCloseTo(0.25);
+    expect(computeMatchToPart({ ...c, mesh: 0, reference: 0 }).changed).toEqual([]); // itself: nothing, with a reason
   });
 
   it('a selected baked part is not changed unless Edit anyway', () => {

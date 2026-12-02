@@ -6,7 +6,8 @@ import type { SimplifyReport } from './transform/types';
 export function withSimplification(base: ExpectedChanges, report: SimplifyReport | null | undefined): ExpectedChanges {
   if (!report || report.parts.length === 0) return base;
   const geometry = new Map<string, ExpectedGeometry>(base.geometry);
-  for (const p of report.parts) geometry.set(`${p.mesh}/${p.primitive}`, { kind: 'simplified', toleranceM: report.limitM });
+  // A hand reduction may exceed the limit by choice: verification then allows exactly its measured change (plus float rounding), never more.
+  for (const p of report.parts) geometry.set(`${p.mesh}/${p.primitive}`, { kind: 'simplified', toleranceM: p.explicit ? Math.max(report.limitM, p.deviationM * 1.05 + 1e-5) : report.limitM });
   return { ...base, geometry };
 }
 

@@ -117,12 +117,14 @@ The estimate shown before you press **Create optimized copy** (estimated texture
 ## Safety limits
 Files are refused before any expensive work when they exceed fixed hard limits (100 MiB file, 16 MiB JSON, 50,000 nodes, 3 M vertices, 8192 px images, 512 MiB estimated decoded textures, and more). These are separate from the editable Budgets. Reads and parses have deadlines, rapid selections use a single load slot, the analysis worker is terminated after 45 s and can be retried, and a lost WebGL context is recoverable. Read [docs/SAFETY.md](docs/SAFETY.md) for the full table and, importantly, for what this does **not** protect (a Web Worker does not protect main-thread parsing or GPU memory).
 ## What was verified
-**Version 0.6.2, Windows, Node 25, headless Chrome 158.** Its WebGL is **software** (SwiftShader), not a GPU.
-- **Automated:** `npm test` (Vitest): **1491 of 1491 tests in 141 files** pass. `tsc --noEmit` is clean. `npm run build` (including `scripts/check-dist.mjs`) succeeds.
-- **Browser scripts (production build, preview):** `scripts/verify-optimize.mjs` 232 of 232; `scripts/verify-browser.mjs` 307 of 307 (run after the layout CSS guards); `scripts/verify-e2e.mjs` 261 of 261, run earlier in this round, **before** those CSS guards.
-- **Scripted headless-Chrome runs with `loria-gas.glb`** (9,809,072 bytes, 243,556 triangles; not included in this repository), at 1280x720 and 390x844, driven by a script against the running app: editor open and Discard, a UV edit plus a triangle limit in one Apply, download and reopen of the copy, Optimize from the copy, back to Original, Auto-match, and at 390 px the Edit tab, the Viewer tab and no horizontal scroll (scrollWidth equals clientWidth). The 390 px width is emulated, not a phone. Four raw driver failures at 1280 px were wrong driver expectations, checked against the downloaded bytes and reclassified.
-- **Not run this round:** `verify-e2e` after the CSS guards, `verify-real-model`, and the CSP-bypassed and dev-server modes of the scripts.
-- **Not checked:** real GPUs, Safari, real phones, AR viewers, screen readers. Visual appearance was not confirmed on real hardware.
+
+Version 0.6.3. Method per check:
+
+- Automated, on the final code: the unit suite (Vitest, 1533 tests), `tsc` and the production build.
+- Scripted headless Chrome (SwiftShader software WebGL) on the production build with `loria-gas.glb`: live triangle preview, hand reduction applied and verified, Undo; "Match to a part…" on an untextured part; the confirmation before replacing a copy with hand edits; the reload message after a simulated deploy.
+- Browser suites on the final 0.6.3 build, all passing: verify-browser 307/307 (preview, dev) and 306/306 (preview nocsp); verify-e2e 261/261 and verify-optimize 232/232 in preview, preview nocsp and dev; verify-real-model 30/30 with loria-gas.glb in preview and dev. Run with `node scripts/verify-all.mjs` (logs in verify-output/logs).
+- Not available: a real GPU, Safari, phones. Appearance on real hardware is not confirmed.
+
 ## Limitations
 - Bounds use the rest pose (skins and morph targets are not applied); instanced meshes are bounded by their transformed bounding boxes (marked approximate). Only the default scene is analysed.
 - Draco and Meshopt geometry is decoded in a worker after its decoded size has been bounded from the file; the file is then previewed and analysed as a plain model, and a copy keeps or writes compressed geometry only when you choose it and the destination allows it. Sparse accessors and KTX2/Basis data are not decoded; such files are refused for the 3D preview with an explanation.

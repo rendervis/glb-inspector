@@ -73,7 +73,10 @@ umbers is null until it has been measured. */
   });
   if (input.preview && state.status === 'ready') {
     const o = originalContext();
-    return { ...o, shown: 'preview', contextLine: CONTEXT_PREVIEW, exportLabel: 'Export unavailable (preview)', exportDisabledReason: PREVIEW_EXPORT_BLOCKED, shownVersion: 'Work-in-progress preview', versionLabel: VERSION_PREVIEW, previewNumbers: input.preview.numbers, numbersBeingMeasured: input.preview.numbers === null };
+    // The viewer draws the working preview, so the scene index and the source the selection resolves against are the preview's own
+    // (it is the version the editor started from: the Original or the copy). The findings stay those of the last verified version.
+    const own = optimized ? { state: { status: 'ready', fileName: optimized.fileName, fileSize: optimized.fileSize, scene: optimized.scene, model: optimized.model, buffer: optimized.buffer } as InspectorState, source: input.sourceOf(optimized.buffer) } : {};
+    return { ...o, ...own, shown: 'preview', contextLine: CONTEXT_PREVIEW, exportLabel: 'Export unavailable (preview)', exportDisabledReason: PREVIEW_EXPORT_BLOCKED, shownVersion: 'Work-in-progress preview', versionLabel: VERSION_PREVIEW, previewNumbers: input.preview.numbers, numbersBeingMeasured: input.preview.numbers === null };
   }
   if (input.variant !== 'optimized' || !optimized || !copy || state.status !== 'ready') return originalContext();
   const copyState: InspectorState = { status: 'ready', fileName: optimized.fileName, fileSize: optimized.fileSize, scene: optimized.scene, model: optimized.model, buffer: optimized.buffer };

@@ -191,14 +191,21 @@ describe('triangle budget in the run (Requirements 9.2, 9.4)', () => {
     expect(report.simplified.skipped[0]!.reason).toMatch(/skinned/);
   }, 60000);
 
-  it('applies an Edit mode ratio when its measured shape change fits the limit, and skips it with a reason when not', async () => {
+  it('applies an Edit mode ratio as asked, also above the limit, and verification allows exactly its measured change', async () => {
     const input = chairGlb({ seg: 60 });
     const fits = await run(input, null, { simplify: makeSimplifyFunction(simp, { maxDeviationM: LIMIT_M, budget: null, perMesh: new Map([[0, 0.5]]) }) });
     expect(fits.report.simplified.parts).toHaveLength(1);
     expect(fits.report.simplified.trianglesAfter).toBeLessThan(fits.report.simplified.trianglesBefore);
     const tooMuch = await run(input, null, { simplify: makeSimplifyFunction(simp, { maxDeviationM: 0.00001, budget: null, perMesh: new Map([[0, 0.1]]) }) });
-    expect(tooMuch.report.simplified.parts).toEqual([]);
-    expect(tooMuch.report.simplified.skipped[0]!.reason).toMatch(/shape/);
+    // the user chose 10 % in the editor, seeing the result: it is applied, marked explicit, and the copy verifies within its own measured change
+    const part = tooMuch.report.simplified.parts[0]!;
+    expect(part.explicit).toBe(true);
+    expect(part.deviationM).toBeGreaterThan(0.00001);
+    const r = verify(input, tooMuch.output, withSimplification(NO_CHANGES, tooMuch.report.simplified));
+    expect(r.checks.filter((c) => c.status !== 'preserved')).toEqual([]);
+    // a budget run (no explicit ratio) still never exceeds the limit
+    const budgetRun = await run(input, 1, { simplify: makeSimplifyFunction(simp, { maxDeviationM: 0.00001, budget: 1 }) });
+    expect(budgetRun.report.simplified.parts.every((p) => !p.explicit && p.deviationM <= 0.00001)).toBe(true);
   }, 120000);
 
   describe('verification blocks a copy that is not what was promised', () => {

@@ -375,6 +375,15 @@ export class OptimizeSession<V> {
     this.end(this.token, { status: 'cancelled' });
   }
 
+  /** Undo: puts an earlier verified result back as the current one (no run). False while a run is going. */
+  restoreResult(result: OptimizeResult<V>): boolean {
+    if (this.running) return false;
+    this.discardResult();
+    this.lastGood = result;
+    this.set({ status: 'done', result });
+    return true;
+  }
+
   /** Forget the result and any download URLs (the result bytes are released for garbage collection). */
   discard(): void {
     if (this.running) this.cancel();

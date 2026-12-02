@@ -12,20 +12,35 @@ export interface UvPanelCallbacks {
   /** Size of one repeat in centimetres per axis. */
   onUvRepeat?(cmU: number, cmV: number, axis?: 'u' | 'v'): void;
   onUvEditAnyway?(): void;
-  /** The Auto-match texture scale button. The owner computes the result and pushes it back through the state. */
-  onAutoMatch?(): void;
+  /** The Auto-match texture scale button: `reference` = the part to match to, null = the median of all textured parts. */
+  onAutoMatch?(reference: number | null): void;
+  /** "Match to a part": start (true) or cancel (false) picking the part to match to in the viewer or the object list. */
+  onMatchPick?(on: boolean): void;
   onUvReset?(): void;
 }
 
 export const UV_EDIT_ANYWAY_LABEL = 'Edit anyway';
 export const UV_RESET_LABEL = 'Reset UV mapping';
 export const UV_AUTO_MATCH_LABEL = 'Auto-match texture scale';
+export const UV_MATCH_PICK_LABEL = 'Match to a part…';
+export const UV_MATCH_PICK_CANCEL = 'Cancel picking';
+export const UV_MATCH_PICK_NOTE = 'Click the part to match to, in the viewer or in the Objects list. The part you are editing gets the same scale (texel density when both have a texture, otherwise the same UV checker size).';
 export const UV_ADVANCED_LABEL = 'Advanced';
 export const UV_DEFAULT_REFERENCE_NOTE = 'default 512 px/m';
 
 /** The readout lines of an Auto-match result: reference, then one line per changed part, then the skipped parts with reasons. */
 export function uvMatchLines(r: AutoMatchResult): { reference: string; changed: string[]; skipped: string[]; target: string | null } {
   const d = Math.round(r.reference.densityPxM);
+  if (r.reference.mode) {
+    const first = r.changed[0];
+    const repeat = first ? `; one repeat now ${fmtCm(first.repeatSize.u)} × ${fmtCm(first.repeatSize.v)} cm` : '';
+    return {
+      reference: r.reference.mode === 'texel' ? `Matched to ${r.reference.sourcePart}: ${d} px/m texel density${repeat}` : `Matched to ${r.reference.sourcePart}: same UV checker size${repeat}`,
+      target: null,
+      changed: r.changed.map((c) => `${c.name}: scale ${fmt(c.scaleU)} × ${fmt(c.scaleV)}`),
+      skipped: r.skipped.map((s) => `${s.name}: ${s.reason}`),
+    };
+  }
   const src = r.reference.source === 'default' ? UV_DEFAULT_REFERENCE_NOTE
     : 'median of ' + (r.reference.sourceParts?.length ? r.reference.sourceParts : r.reference.sourcePart ? [r.reference.sourcePart] : ['other parts']).join(', ');
   const first = r.changed[0];
@@ -75,8 +90,13 @@ export function renderUvPanel(uv: UvEditState, cb: UvPanelCallbacks = {}): HTMLE
   const anyway = el('button', { type: 'button', class: 'btn', id: 'uv-edit-anyway', hidden: true }, UV_EDIT_ANYWAY_LABEL);
   anyway.addEventListener('click', () => cb.onUvEditAnyway?.());
 
+  const pick = el('button', { type: 'button', class: 'btn btn--primary', id: 'uv-match-pick' }, UV_MATCH_PICK_LABEL);
+  pick.addEventListener('click', () => cb.onMatchPick?.(!(current.get(root)?.picking ?? false)));
   const auto = el('button', { type: 'button', class: 'btn', id: 'uv-auto-match' }, UV_AUTO_MATCH_LABEL);
-  auto.addEventListener('click', () => cb.onAutoMatch?.());
+  auto.addEventListener('click', () => cb.onAutoMatch?.(null));
+  const matchRow = el('div', { class: 'editor-uv__matchrow' }, pick, auto);
+  const pickNote = el('p', { class: 'opt-note', id: 'uv-pick-note', role: 'status', 'aria-live': 'polite', hidden: true }, UV_MATCH_PICK_NOTE);
+  const autoWhy = el('p', { class: 'opt-note', id: 'uv-auto-why', role: 'status', hidden: true });
   const advanced = el('details', { class: 'editor-uv__advanced', id: 'uv-advanced' }, el('summary', {}, UV_ADVANCED_LABEL),
     el('div', { class: 'editor-uv__grid' }, num('uv-scale-u', 'Scale U (horizontal tiling)', 'Scale U'), num('uv-scale-v', 'Scale V (vertical tiling)', 'Scale V')),
     el('label', { class: 'editor-uv__lock', for: 'uv-lock' }, lock, 'Lock proportions'),
@@ -87,7 +107,9 @@ export function renderUvPanel(uv: UvEditState, cb: UvPanelCallbacks = {}): HTMLE
   root.append(
     el('p', { class: 'opt-note opt-status--error', id: 'uv-block', role: 'status', hidden: true }),
     anyway,
-    auto,
+    matchRow,
+    pickNote,
+    autoWhy,
     el('div', { class: 'editor-uv__match', id: 'uv-match', role: 'status', 'aria-live': 'polite', hidden: true }),
     advanced,
     el('p', { class: 'opt-note', id: 'uv-density', role: 'status', 'aria-live': 'polite' }),
@@ -138,7 +160,18 @@ export function patchUvPanel(root: ParentNode, uv: UvEditState): void {
   const rep = q('uv-repeat-out'); if (rep) rep.textContent = uvRepeatText(uv);
   const auto = q<HTMLButtonElement>('uv-auto-match');
   // Auto-match also works with no part selected (then on every tiled part); only a real refusal of this part turns it off.
-  if (auto) auto.disabled = uv.blockReason !== null && uv.wholeModel !== true;
+  const pick = q<HTMLButtonElement>('uv-match-pick');
+  if (pick) {
+    pick.textContent = uv.picking ? UV_MATCH_PICK_CANCEL : UV_MATCH_PICK_LABEL;
+    pick.disabled = uv.wholeModel === true || (uv.blockReason !== null && !uv.picking);
+    pick.title = uv.wholeModel ? 'Select the part to change first, then pick the part to match to.' : '';
+  }
+  const note = q('uv-pick-note'); if (note) note.hidden = !uv.picking;
+  const noTexture = uv.matchChoices && uv.matchChoices.length === 0 ? 'No part of this model has a base-colour texture with a known size.' : null;
+  const why = uv.autoSkip ?? noTexture;
+  if (auto) auto.disabled = why !== null || uv.picking === true || (uv.blockReason !== null && uv.wholeModel !== true);
+  const autoWhy = q('uv-auto-why');
+  if (autoWhy) { const t = why ? `Auto-match: ${why} Use "${UV_MATCH_PICK_LABEL}" to give this part the UV scale of another part.` : null; autoWhy.textContent = t ?? ''; autoWhy.hidden = t === null || uv.wholeModel === true; }
   patchMatch(q('uv-match'), uv);
   const err = q('uv-error'); if (err) { err.textContent = uv.error ?? ''; err.hidden = uv.error === null; }
 }

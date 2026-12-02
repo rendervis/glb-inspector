@@ -139,6 +139,8 @@ export async function runHarness({ mode, noCsp, root, globalTimeoutMs = 5 * 60 *
       try { return await fn(); } finally { await sleep(600); expectation = null; }
     };
 
+    // A confirm() the app asks (e.g. before replacing a copy with hand edits) blocks every evaluation until answered: accept it and log it.
+    listeners.push((m) => { if (m.method === 'Page.javascriptDialogOpening') { console.log(`DIALOG  ${m.params.type}: ${String(m.params.message).replace(/\s+/g, ' ').slice(0, 200)}`); void send('Page.handleJavaScriptDialog', { accept: true }); } });
     for (const d of ['Page', 'Runtime', 'Network', 'DOM', 'Log', 'Inspector']) await send(`${d}.enable`);
     if (noCsp) await send('Page.setBypassCSP', { enabled: true });
     await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });

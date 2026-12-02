@@ -234,8 +234,8 @@ export function changeText(original: number | null, optimized: number | null): s
 }
 
 const count = (n: number) => n.toLocaleString('en-US');
-const FORMAT: Record<EstimateRowId, (n: number) => string> = { triangles: count, textures: count, textureBytes: formatBytes, fileBytes: formatBytes };
-const MEASURED_ID: Record<EstimateRowId, ComparisonRowId> = { triangles: 'triangles', textures: 'textures', textureBytes: 'textureBytes', fileBytes: 'bytes' };
+const FORMAT: Record<EstimateRowId, (n: number) => string> = { triangles: count, textures: count, largestTexture: (n) => (n > 0 ? `${count(n)} px` : '—'), textureBytes: formatBytes, fileBytes: formatBytes };
+const MEASURED_ID: Record<EstimateRowId, ComparisonRowId> = { triangles: 'triangles', textures: 'textures', largestTexture: 'largestTexture', textureBytes: 'textureBytes', fileBytes: 'bytes' };
 
 function resultOf(state: OptimizeState<VerifyResult>): OptimizeResult<VerifyResult> | null {
   return state.status === 'done' ? state.result : state.status === 'refused' || state.status === 'unchanged' || state.status === 'failed' || state.status === 'cancelled' || state.status === 'timed-out' ? state.kept ?? null : null;

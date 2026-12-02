@@ -25,9 +25,9 @@ export interface EstimateInput {
   unusedMaterials: readonly number[];
 }
 
-export type EstimateRowId = 'triangles' | 'textures' | 'textureBytes' | 'fileBytes';
+export type EstimateRowId = 'triangles' | 'textures' | 'largestTexture' | 'textureBytes' | 'fileBytes';
 export interface EstimateRow { id: EstimateRowId; label: string; original: number | null; optimized: number | null }
-export interface EstimateResult { rows: [EstimateRow, EstimateRow, EstimateRow, EstimateRow] }
+export interface EstimateResult { rows: [EstimateRow, EstimateRow, EstimateRow, EstimateRow, EstimateRow] }
 
 interface ImageGroup { bytes: number | null; width: number | null; height: number | null; resizable: boolean; max: number | null }
 
@@ -77,13 +77,24 @@ export function estimateOptimized(input: EstimateInput, options: Pick<StripOptio
   const originalBytes = sumBytes(groupImages(input.textures, imageKey, new Map()).values(), false);
   const optimizedBytes = Math.min(originalBytes, sumBytes(groupImages(survivors, mergedKey, limits).values(), true));
 
+  // The resolution a run gives the textures (the largest side): the count alone does not show that 2048 px became 256 px.
+  const sideOf = (groups: Iterable<ImageGroup>, resized: boolean): number => {
+    let m = 0;
+    for (const g of groups) {
+      if (!known(g.width) || !known(g.height)) continue;
+      const fit = resized && g.resizable && g.max !== null && g.width > 0 && g.height > 0 ? fitDimensions(g.width, g.height, g.max) : { width: g.width, height: g.height };
+      m = Math.max(m, fit.width, fit.height);
+    }
+    return m;
+  };
   const fileBytes = Math.max(0, input.fileBytes);
   const optimizedFile = Math.min(fileBytes, Math.max(0, fileBytes - (originalBytes - optimizedBytes)));
 
   return {
     rows: [
       { id: 'triangles', label: 'Triangles', original: input.triangles, optimized: input.triangles },
-      { id: 'textures', label: 'Textures', original: input.textures.length, optimized: survivors.length },
+      { id: 'textures', label: 'Number of textures', original: input.textures.length, optimized: survivors.length },
+      { id: 'largestTexture', label: 'Largest texture side', original: sideOf(groupImages(input.textures, imageKey, new Map()).values(), false), optimized: sideOf(groupImages(survivors, mergedKey, limits).values(), true) },
       { id: 'textureBytes', label: 'Total texture size', original: originalBytes, optimized: optimizedBytes },
       { id: 'fileBytes', label: 'GLB file size', original: fileBytes, optimized: optimizedFile },
     ],

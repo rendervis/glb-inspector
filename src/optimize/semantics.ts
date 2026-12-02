@@ -152,6 +152,26 @@ function withoutDefaults(material: Json): Json {
   const empty = (o: Json, k: string) => { if (isRecord(o[k]) && Object.keys(o[k] as Json).length === 0) delete o[k]; };
   const tidyRef = (r: unknown) => { if (!isRecord(r)) return; if (r.texCoord === 0) delete r.texCoord; empty(r, 'extensions'); empty(r, 'extras'); };
   for (const k of ['normalTexture', 'occlusionTexture', 'emissiveTexture']) tidyRef(m[k]);
+  // Material extensions: the writer spells out their default values (e.g. clearcoatRoughnessFactor 0). A default written or
+  // omitted is the same material, so both are compared without them. Values that differ from the default still count.
+  const EXT_DEFAULTS: Record<string, Record<string, unknown>> = {
+    KHR_materials_clearcoat: { clearcoatFactor: 0, clearcoatRoughnessFactor: 0 },
+    KHR_materials_sheen: { sheenColorFactor: [0, 0, 0], sheenRoughnessFactor: 0 },
+    KHR_materials_transmission: { transmissionFactor: 0 },
+    KHR_materials_volume: { thicknessFactor: 0, attenuationColor: [1, 1, 1] },
+    KHR_materials_ior: { ior: 1.5 },
+    KHR_materials_specular: { specularFactor: 1, specularColorFactor: [1, 1, 1] },
+    KHR_materials_emissive_strength: { emissiveStrength: 1 },
+    KHR_materials_iridescence: { iridescenceFactor: 0, iridescenceIor: 1.3, iridescenceThicknessMinimum: 100, iridescenceThicknessMaximum: 400 },
+    KHR_materials_anisotropy: { anisotropyStrength: 0, anisotropyRotation: 0 },
+    KHR_materials_dispersion: { dispersion: 0 },
+  };
+  if (isRecord(m.extensions)) for (const [name, ext] of Object.entries(m.extensions as Json)) {
+    if (!isRecord(ext)) continue;
+    for (const [k, d] of Object.entries(EXT_DEFAULTS[name] ?? {})) if (canonical(ext[k]) === canonical(d)) delete ext[k];
+    for (const [k, v] of Object.entries(ext)) if (k.endsWith('Texture')) tidyRef(v);
+    empty(ext, 'extensions'); empty(ext, 'extras');
+  }
   empty(m, 'extensions'); empty(m, 'extras');
   const pbr = m.pbrMetallicRoughness;
   if (isRecord(pbr)) {

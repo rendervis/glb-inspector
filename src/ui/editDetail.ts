@@ -75,7 +75,7 @@ export interface EditModeDeps {
   };
   /** Auto-match texture scale: `mesh` = the selected part (only it changes, matched to the other parts), null = the whole model (every
    *  tiled part gets the same texel density). The matched scales per changed part, or null when nothing can be matched. Absent = no Auto-match. */
-  uvAutoMatch?(mesh: number | null, reference?: number | null): AutoMatchResult | null;
+  uvAutoMatch?(mesh: number | null, reference?: number | null, targetDensityPxM?: number | null): AutoMatchResult | null;
   /** "Match to a part": the edited part takes the scale of `reference`. */
   uvMatchToPart?(mesh: number, reference: number): AutoMatchResult | null;
   /** structure: the panel must be rebuilt; readout: only the numbers changed (never rebuild while the slider is dragged). */
@@ -115,7 +115,7 @@ export interface EditMode {
   /** Changes the UV state of the target part (a blocked state ignores it), updates its preview and the pending count. */
   uvEdit(change: (state: UvEditState) => UvEditState): void;
   /** One click on Auto-match: previews the matched scales on every changed part at once; nothing is saved before Apply (Requirements 14.1, 14.3, 14.5). */
-  uvAutoMatch(reference?: number | null): void;
+  uvAutoMatch(reference?: number | null, targetDensityPxM?: number | null): void;
   /** Starts or cancels picking the part to match to. */
   uvPick(on: boolean): void;
   uvPicking(): boolean;
@@ -487,11 +487,11 @@ export function createEditMode(deps: EditModeDeps): EditMode {
       setPendingEdit(session, session.target.key, { uv: next });
       deps.changed('readout');
     },
-    uvAutoMatch(reference = null) {
+    uvAutoMatch(reference = null, targetDensityPxM = null) {
       if (phase !== 'active' || !deps.uv) return;
       // The selection is the scope: a selected part changes alone; with the whole model as the target every tiled part changes.
       const mesh = uvMeshOfTarget();
-      const result = deps.uvAutoMatch?.(mesh, reference) ?? null;
+      const result = deps.uvAutoMatch?.(mesh, reference, targetDensityPxM) ?? null;
       if (!result || result.changed.length === 0) { deps.toast(result ? autoMatchNothingText(result, mesh) : UV_AUTO_MATCH_NONE); return; }
       if (mesh === null) uvBlockedWhole = { ...uvBlockedWhole, match: { result, manualOverride: false } };
       const hold = mesh === null ? null : uvStateOf(mesh);

@@ -355,12 +355,12 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
       const textureSize = (texture: number) => { const row = p.rows.find((r) => r.textureIndex === texture); return row && row.width && row.height ? { w: row.width, h: row.height } : null; };
       return computeMatchToPart({ model: ctx.model, buffers: ctx.buffers, mesh, reference, textureSize });
     },
-    uvAutoMatch: (mesh: number | null, reference?: number | null) => {
+    uvAutoMatch: (mesh: number | null, reference?: number | null, targetDensityPxM?: number | null) => {
       const ctx = uvContext();
       const p = prepare();
       if (!ctx || !p) return null;
       const textureSize = (texture: number) => { const row = p.rows.find((r) => r.textureIndex === texture); return row && row.width && row.height ? { w: row.width, h: row.height } : null; };
-      return computeAutoMatch({ model: ctx.model, buffers: ctx.buffers, mesh, textureSize, editAnyway: edit.uvView()?.editAnyway === true, reference: reference ?? null });
+      return computeAutoMatch({ model: ctx.model, buffers: ctx.buffers, mesh, textureSize, editAnyway: edit.uvView()?.editAnyway === true, reference: reference ?? null, targetDensityPxM: targetDensityPxM ?? null });
     },
     pivot: {
       bounds: (source) => (source ? factsOf(source) : shownNow())?.measurements?.metrics?.bounds ?? null,
@@ -404,7 +404,7 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
     onUvLock: (lock) => edit.uvEdit((st) => uvSetLock(st, lock)),
     onUvRepeat: (cmU, cmV, axis) => edit.uvEdit((st) => uvSetRepeatSize(st, axis ?? 'u', (axis === 'v' ? cmV : cmU) / 100)),
     onUvEditAnyway: () => edit.uvEdit((st) => uvSetEditAnyway(st, true)),
-    onAutoMatch: (reference) => edit.uvAutoMatch(reference),
+    onAutoMatch: (reference, target) => edit.uvAutoMatch(reference, target ?? null),
     onMatchPick: (on) => { pickReturn = on ? deps.selection?.get() ?? null : null; edit.uvPick(on); deps.pickCursor?.(edit.uvPicking()); pushUv(); },
     onUvReset: () => edit.uvEdit(uvReset),
     onPivotAnchor: (kind) => edit.pivotEdit((st) => pivotSetAnchor(st, kind)),

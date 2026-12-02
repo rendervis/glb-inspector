@@ -13,7 +13,7 @@ export interface UvPanelCallbacks {
   onUvRepeat?(cmU: number, cmV: number, axis?: 'u' | 'v'): void;
   onUvEditAnyway?(): void;
   /** The Auto-match texture scale button: `reference` = the part to match to, null = the median of all textured parts. */
-  onAutoMatch?(reference: number | null): void;
+  onAutoMatch?(reference: number | null, targetDensityPxM?: number | null): void;
   /** "Match to a part": start (true) or cancel (false) picking the part to match to in the viewer or the object list. */
   onMatchPick?(on: boolean): void;
   onUvReset?(): void;
@@ -41,7 +41,7 @@ export function uvMatchLines(r: AutoMatchResult): { reference: string; changed: 
       skipped: r.skipped.map((s) => `${s.name}: ${s.reason}`),
     };
   }
-  const src = r.reference.source === 'default' ? UV_DEFAULT_REFERENCE_NOTE
+  const src = r.reference.sourcePart === 'your target' ? 'your target' : r.reference.source === 'default' ? UV_DEFAULT_REFERENCE_NOTE
     : 'median of ' + (r.reference.sourceParts?.length ? r.reference.sourceParts : r.reference.sourcePart ? [r.reference.sourcePart] : ['other parts']).join(', ');
   const first = r.changed[0];
   return {
@@ -93,8 +93,9 @@ export function renderUvPanel(uv: UvEditState, cb: UvPanelCallbacks = {}): HTMLE
   const pick = el('button', { type: 'button', class: 'btn btn--primary', id: 'uv-match-pick' }, UV_MATCH_PICK_LABEL);
   pick.addEventListener('click', () => cb.onMatchPick?.(!(current.get(root)?.picking ?? false)));
   const auto = el('button', { type: 'button', class: 'btn', id: 'uv-auto-match' }, UV_AUTO_MATCH_LABEL);
-  auto.addEventListener('click', () => cb.onAutoMatch?.(null));
-  const matchRow = el('div', { class: 'editor-uv__matchrow' }, pick, auto);
+  const target = el('input', { type: 'number', id: 'uv-match-target', min: 1, step: 'any', inputmode: 'decimal', placeholder: 'median', 'aria-label': 'Target texel density in px/m (empty = median of the other textured parts)', title: 'Target texel density (px/m). Empty: the median of the other textured parts.' }) as HTMLInputElement;
+  auto.addEventListener('click', () => { const v = Number(target.value); cb.onAutoMatch?.(null, target.value.trim() !== '' && Number.isFinite(v) && v > 0 ? v : null); });
+  const matchRow = el('div', { class: 'editor-uv__matchrow' }, pick, auto, el('label', { for: 'uv-match-target', class: 'editor-uv__target' }, 'at ', target, ' px/m'));
   const pickNote = el('p', { class: 'opt-note', id: 'uv-pick-note', role: 'status', 'aria-live': 'polite', hidden: true }, UV_MATCH_PICK_NOTE);
   const autoWhy = el('p', { class: 'opt-note', id: 'uv-auto-why', role: 'status', hidden: true });
   const advanced = el('details', { class: 'editor-uv__advanced', id: 'uv-advanced' }, el('summary', {}, UV_ADVANCED_LABEL),

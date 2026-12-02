@@ -570,7 +570,7 @@ describe('Auto-match texture scale in the editor (Requirements 14.1, 14.3, 14.5,
     await t.edit.enter();
     t.edit.setMode('uv');
     t.edit.uvAutoMatch();
-    expect(t.uvAutoMatch).toHaveBeenCalledWith(0, null); // the selected part, matched to the median (no reference part chosen)
+    expect(t.uvAutoMatch).toHaveBeenCalledWith(0, null, null); // the selected part, matched to the median (no reference part chosen)
     expect(t.updates).toEqual([[2, 3], [4, 4]]);
     expect(t.edit.uvView()!.transform).toMatchObject({ scaleU: 2, scaleV: 3 });
     expect(t.edit.uvView()!.match?.result).toBe(MATCH);

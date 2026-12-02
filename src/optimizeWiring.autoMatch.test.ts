@@ -195,6 +195,12 @@ describe('computeAutoMatch', () => {
     expect(computeMatchToPart({ ...c, mesh: 0, reference: 0 }).changed).toEqual([]); // itself: nothing, with a reason
   });
 
+  it('a typed target density wins over the median', () => {
+    const r = computeAutoMatch({ ...ctx, mesh: 0, targetDensityPxM: 1024 }); // Top is at 2048 px/m
+    expect(r.reference.densityPxM).toBe(1024);
+    expect(r.changed[0]!.scaleU).toBeCloseTo(0.5);
+  });
+
   it('a selected baked part is not changed unless Edit anyway', () => {
     expect(computeAutoMatch({ ...ctx, mesh: 2 }).changed).toEqual([]);
     const anyway = computeAutoMatch({ ...ctx, mesh: 2, editAnyway: true });

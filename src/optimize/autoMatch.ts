@@ -82,6 +82,8 @@ export function computeAutoMatch(input: {
   editAnyway?: boolean;
   /** Match to this part's texel density instead of the median (null/absent = the median). */
   reference?: number | null;
+  /** A texel density the user typed (px/m); wins over the median and over a reference part. */
+  targetDensityPxM?: number | null;
 }): AutoMatchResult {
   const { model, buffers, mesh } = input;
   const skipped: AutoMatchResult['skipped'] = [];
@@ -106,7 +108,9 @@ export function computeAutoMatch(input: {
   const sorted = [...pool].sort((x, y) => iso(x) - iso(y));
   let reference: AutoMatchResult['reference'];
   const chosen = input.reference === null || input.reference === undefined ? null : parts.find((p) => p.mesh === input.reference) ?? null;
-  if (chosen) reference = { densityPxM: iso(chosen), source: 'parts', sourcePart: chosen.name, sourceParts: [chosen.name] };
+  const typed = input.targetDensityPxM;
+  if (typed !== null && typed !== undefined && Number.isFinite(typed) && typed > 0) reference = { densityPxM: typed, source: 'parts', sourcePart: 'your target', sourceParts: [`${Math.round(typed)} px/m (your target)`] };
+  else if (chosen) reference = { densityPxM: iso(chosen), source: 'parts', sourcePart: chosen.name, sourceParts: [chosen.name] };
   else if (sorted.length === 0) reference = { densityPxM: DEFAULT_TARGET_DENSITY_PX_M, source: 'default' };
   else {
     const mid = sorted.length >> 1;

@@ -586,7 +586,8 @@ await runHarness({ mode, noCsp, root, globalTimeoutMs: 20 * 60 * 1000, body: asy
     await click('#view-pivot'); // Pivot is a button of the view-mode bar (its group opens with it)
     await sleep(400);
   };
-  const leaveEditor = async () => { await click('#edit-discard'); await until(async () => (await editPhase()) === 'off', 'edit mode closed', 15000); await sleep(400); };
+  // Discard closes the editor; the bar still shows the Pivot view (axes on), so the run goes back to Material, which hides them.
+  const leaveEditor = async () => { await click('#edit-discard'); await until(async () => (await editPhase()) === 'off', 'edit mode closed', 15000); await click('#view-modes [data-mode="material"]'); await sleep(400); };
   const changeVec = async () => {
     const t = await text('#pivot-change');
     const m = /moves by \(([^)]*)\) m/.exec(t);

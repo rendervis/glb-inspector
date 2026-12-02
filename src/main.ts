@@ -184,9 +184,17 @@ function renderModeButtons(): void {
     group.append(button);
   }
   // Pivot sits with the view modes: it opens the editor (if needed) on the Pivot tool; any view mode leaves it again.
-  // A toggle next to the view modes (they stay as they are): pressed while the editor shows the Pivot tool (see renderControls).
-  const pivot = el('button', { type: 'button', class: 'view-mode', id: 'view-pivot', 'aria-pressed': 'false', disabled: true }, 'Pivot');
-  pivot.addEventListener('click', () => { optimize?.showPivot(); window.setTimeout(refresh, 0); });
+  // Pivot behaves like the other view modes: it is selected in the bar, shows its view (the axes at the pivot, the file origin) and,
+  // when the editor is open, its section in the editor. It never opens the editor by itself.
+  const pivot = el('button', { type: 'button', class: 'view-mode', id: 'view-pivot', role: 'radio', 'aria-checked': 'false', tabindex: -1, disabled: true }, 'Pivot');
+  pivot.addEventListener('click', () => {
+    pivotMode = true;
+    for (const b of group.querySelectorAll<HTMLButtonElement>('.view-mode')) { const on = b === pivot; b.setAttribute('aria-checked', String(on)); b.tabIndex = on ? 0 : -1; }
+    modeHint.textContent = PIVOT_HINT;
+    optimize?.pivotTool();
+    optimize?.render(); // the strip's entry now reads "Adjust pivot"
+    refresh();
+  });
   group.append(pivot);
   group.addEventListener('keydown', (event) => {
     const index = VIEW_MODES.findIndex((m) => m.id === viewer?.viewMode);
@@ -197,11 +205,15 @@ function renderModeButtons(): void {
   });
 }
 
+/** The Pivot entry of the view-mode bar is selected (a view, like the others; see renderModeButtons). */
+let pivotMode = false;
+const PIVOT_HINT = 'The axes mark the pivot: the file origin, the point AR puts on the floor or wall. Open Edit to change it.';
 function setMode(mode: ViewMode, focus = false): void {
   if (!viewer || !previewAvailable()) return;
+  if (pivotMode) { pivotMode = false; if (!document.querySelector('#panel-edit')) viewer.setOriginMarker(false); optimize?.render(); }
   viewer.setViewMode(mode);
   appStore.getState().setViewMode(mode);
-  for (const button of byId('view-modes').querySelectorAll<HTMLButtonElement>('.view-mode[data-mode]')) {
+  for (const button of byId('view-modes').querySelectorAll<HTMLButtonElement>('.view-mode')) {
     const active = button.dataset.mode === mode;
     button.setAttribute('aria-checked', String(active));
     button.tabIndex = active ? 0 : -1;
@@ -214,8 +226,14 @@ function setMode(mode: ViewMode, focus = false): void {
 function renderControls(): void {
   const ready = previewAvailable();
   for (const button of byId('view-modes').querySelectorAll<HTMLButtonElement>('.view-mode')) button.disabled = !ready;
-  const pivotButton = document.getElementById('view-pivot');
-  if (pivotButton) { (pivotButton as HTMLButtonElement).disabled = !ready; pivotButton.setAttribute('aria-pressed', String(!!document.querySelector('#panel-edit #pivot-details'))); }
+  const pivotButton = document.getElementById('view-pivot') as HTMLButtonElement | null;
+  if (pivotButton) {
+    pivotButton.disabled = !ready;
+    // the editor's Pivot section can also be opened from the strip's floor hint: the bar then shows Pivot as the selected view
+    if (!pivotMode && document.querySelector('#panel-edit #pivot-details')) { pivotMode = true; for (const b of byId('view-modes').querySelectorAll<HTMLButtonElement>('.view-mode')) { const on = b === pivotButton; b.setAttribute('aria-checked', String(on)); b.tabIndex = on ? 0 : -1; } modeHint.textContent = PIVOT_HINT; }
+    // without the editor the Pivot view is the axes at the origin; inside the editor its Pivot section shows them
+    if (pivotMode && ready && !document.querySelector('#panel-edit')) viewer?.setOriginMarker(true);
+  }
   frameModelButton.disabled = !ready;
   const hasSelection = selection.get() !== null;
   frameSelectionButton.disabled = !ready || !viewer?.hasHighlight;
@@ -413,7 +431,7 @@ const syncScan = () => {
   if (run?.status === 'running') { app.dataset.optimize = 'running'; app.style.setProperty('--analysis-fraction', String(Math.min(1, Math.max(0, run.fraction)))); }
   else { delete app.dataset.optimize; app.style.setProperty('--analysis-fraction', String(scanLine(session.getState()).fraction)); }
 };
-optimize = setupOptimize({ controller, analysis: session, budgets: () => budgets, toast: toastMessage, onVariantChange: () => { applyBounds(); refresh(); }, previewRendering: () => viewer !== null && !viewer.contextLost, selection, inspector, viewMode: () => viewer?.viewMode ?? 'material', showViewMode: (mode) => setMode(mode), originMarker: (on) => viewer?.setOriginMarker(on), pickCursor: (on) => viewer?.setPickCursor(on), reframe: () => viewer?.frameModelWithOrigin() });
+optimize = setupOptimize({ controller, analysis: session, budgets: () => budgets, toast: toastMessage, onVariantChange: () => { applyBounds(); refresh(); }, previewRendering: () => viewer !== null && !viewer.contextLost, selection, inspector, viewMode: () => viewer?.viewMode ?? 'material', showViewMode: (mode) => setMode(mode), pivotMode: () => pivotMode, originMarker: (on) => viewer?.setOriginMarker(on), pickCursor: (on) => viewer?.setPickCursor(on), reframe: () => viewer?.frameModelWithOrigin() });
 optimize.session.subscribe(syncScan);
 optimize.subscribePreviewNumbers(() => refresh());
 // The viewer's scene changes whenever a copy or the editor's working preview is attached or removed: one more revision, and sync

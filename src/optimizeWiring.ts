@@ -109,7 +109,7 @@ export function estimateInputFrom(input: {
   return { fileBytes: input.fileBytes, triangles: tri && tri.complete ? tri.rendered : null, textures, unusedMaterials };
 }
 
-export function setupOptimize(deps: { controller: InspectorController; analysis: AnalysisSession; /** The live Budgets: the target, the triangle limit and the largest texture side of every run. */ budgets: () => Budgets; toast(text: string): void; onVariantChange(): void; /** True when a 3D view is really drawing (WebGL up, context not lost). */ previewRendering?: () => boolean; /** The inspector: its Edit tab hosts the editor while Edit mode is open. */ inspector?: { setEditTab(open: boolean, content: () => HTMLElement, opener?: HTMLElement | null): void }; /** The current selection (shared with the object tree and the viewer): "Selected part" in Edit mode follows it. */ selection?: { get(): Target | null; set?(target: Target | null): void; subscribe(listener: (target: Target | null) => void): () => void }; /** Crosshair in the 3D view while the next click picks a part. */ pickCursor?: (on: boolean) => void; /** The current view mode (it names the entry button and picks the editor section). */ viewMode?: () => ViewMode; /** Switches the viewer to a view mode (the editor's "Adjust UV mapping" button). */ showViewMode?: (mode: ViewMode) => void; /** The preview worker runner (the app's real one by default). */ simplifyRunner?: SimplifyRunner; /** Shows or hides the origin marker in the viewer (Edit mode, while an anchor or a move is pending). */ originMarker?: (on: boolean) => void; /** Frames the model and the world origin together (after an anchor or Move preview and after a placed copy is shown). */ reframe?: () => void }) {
+export function setupOptimize(deps: { controller: InspectorController; analysis: AnalysisSession; /** The live Budgets: the target, the triangle limit and the largest texture side of every run. */ budgets: () => Budgets; toast(text: string): void; onVariantChange(): void; /** True when a 3D view is really drawing (WebGL up, context not lost). */ previewRendering?: () => boolean; /** The inspector: its Edit tab hosts the editor while Edit mode is open. */ inspector?: { setEditTab(open: boolean, content: () => HTMLElement, opener?: HTMLElement | null): void }; /** The current selection (shared with the object tree and the viewer): "Selected part" in Edit mode follows it. */ selection?: { get(): Target | null; set?(target: Target | null): void; subscribe(listener: (target: Target | null) => void): () => void }; /** Crosshair in the 3D view while the next click picks a part. */ pickCursor?: (on: boolean) => void; /** The Pivot view of the view-mode bar is selected. */ pivotMode?: () => boolean; /** The current view mode (it names the entry button and picks the editor section). */ viewMode?: () => ViewMode; /** Switches the viewer to a view mode (the editor's "Adjust UV mapping" button). */ showViewMode?: (mode: ViewMode) => void; /** The preview worker runner (the app's real one by default). */ simplifyRunner?: SimplifyRunner; /** Shows or hides the origin marker in the viewer (Edit mode, while an anchor or a move is pending). */ originMarker?: (on: boolean) => void; /** Frames the model and the world origin together (after an anchor or Move preview and after a placed copy is shown). */ reframe?: () => void }) {
   const { controller, analysis } = deps;
   const strip = byId('optimize-strip');
   const body = byId('strip-body');
@@ -419,7 +419,7 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
   function syncEditTab(): void {
     if (!edit.isOpen()) { if (dock.isOpen()) { const opener = dock.opener(); dock.close(); deps.inspector?.setEditTab(false, dock.content, opener); } return; }
     const view = edit.view();
-    if (!dock.isOpen()) { deps.inspector?.setEditTab(true, dock.content, edit.opener()); dock.open(view); edit.setMode(modeNow()); dock.setViewMode(modeNow(), view); }
+    if (!dock.isOpen()) { deps.inspector?.setEditTab(true, dock.content, edit.opener()); dock.open(view); edit.setMode(modeNow()); dock.setViewMode(modeNow(), view); if (deps.pivotMode?.()) editTool('pivot'); }
     dock.setPending(edit.pending(), view);
     pushUv();
     pushPivot();
@@ -556,6 +556,7 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
       ...(edit.isOpen() ? { edit: edit.view() } : {}),
       overrideNote: overrideNote(),
       canUndo: undo !== null && !session.running && !edit.isOpen(),
+      pivotView: deps.pivotMode?.() ?? false,
     };
   }
 
@@ -907,7 +908,9 @@ export function setupOptimize(deps: { controller: InspectorController; analysis:
     render();
   }
 
-  /** The Pivot button of the view-mode bar: opens the editor if needed and shows the Pivot tool. */
+  /** The Pivot button of the view-mode bar: opens the editor if needed and shows the Pivot tool (the floor hint, tests). */
   function showPivot(): void { void revealPivot(); }
-  return { session, render, revealResize, showPivot, currentCopy, copyForReport, setViewMode, previewForInspector, subscribePreviewNumbers };
+  /** The Pivot view was selected in the bar: an open editor shows its Pivot section; a closed one stays closed. */
+  function pivotTool(): void { if (edit.isOpen()) editTool('pivot'); }
+  return { session, render, revealResize, showPivot, pivotTool, currentCopy, copyForReport, setViewMode, previewForInspector, subscribePreviewNumbers };
 }

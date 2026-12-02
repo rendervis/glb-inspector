@@ -122,6 +122,8 @@ export interface PlacementState {
 
 /** Everything the strip needs, as plain data. The controller gathers it; this module only reads it. */
 export interface StripState {
+  /** The Pivot view of the view-mode bar is selected: the editor entry reads "Adjust pivot" and opens on Pivot. */
+  pivotView?: boolean;
   /** One level of Undo is available (the copy before the last verified change). */
   canUndo?: boolean;
   /** While the copy is shown: what "Optimize" (Budgets) would redo of the values set by hand in the editor; null = nothing. */
@@ -174,8 +176,8 @@ export interface StripState {
 export const EDIT_INSPECTION_ONLY = 'Inspection only: no normal repair exists';
 function editEntry(s: StripState, available: boolean, running: boolean, editing: boolean): StripModel['actions']['edit'] {
   const mode = s.viewMode ?? 'material';
-  const section = editorSectionFor(mode);
-  const label = section === 'inspect-only' ? EDIT_INSPECTION_ONLY : SECTION_LABEL[section];
+  const section = s.pivotView ? 'geometry' : editorSectionFor(mode); // the Pivot view is editable whatever the render mode
+  const label = s.pivotView ? 'Adjust pivot' : section === 'inspect-only' ? EDIT_INSPECTION_ONLY : SECTION_LABEL[section];
   const why = !available ? (s.availability.ok ? null : s.availability.reason) : running ? 'An optimization is already running.' : s.rendering === false ? EDIT_NEEDS_3D : section === 'inspect-only' ? EDIT_NO_NORMAL_REPAIR : null;
   return { enabled: available && !running && !editing && s.rendering !== false && section !== 'inspect-only', why, active: editing, label };
 }

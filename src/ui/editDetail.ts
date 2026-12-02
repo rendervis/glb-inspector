@@ -89,6 +89,10 @@ export type PivotCommit = Pick<PivotState, 'anchor' | 'move'>;
 /** What Apply hands to the run: the mapping per part and the baked operations (original indices, column-major matrices). */
 export interface UvCommit { transforms: Map<number, UvTransform>; ops: UvEditOp[] }
 
+/** Gives the geometry's index a version above any the renderer has cached, so the solid AND the wireframe draw the new triangles. */
+let indexVersion = 1_000_000;
+function bumpIndex(g: BufferGeometry): void { const i = g.getIndex(); if (i) (i as unknown as { version: number }).version = ++indexVersion; }
+
 export const UV_AUTO_MATCH_NONE = 'Auto-match found no part to change, so nothing was changed.';
 
 /** Why Auto-match changed nothing, in words: the selected part's own reason, or what kept every part out. */
@@ -337,12 +341,13 @@ export function createEditMode(deps: EditModeDeps): EditMode {
     for (const g of geometriesOf(mesh, prim)) {
       if (!originals.has(g)) originals.set(g, g.getIndex());
       g.setIndex(indices ? new BufferAttribute(indices, 1) : originals.get(g) ?? null);
+      bumpIndex(g);
       g.computeBoundingSphere();
     }
     primTriangles.set(key(mesh, prim), indices ? indices.length / 3 : primOriginal.get(key(mesh, prim)) ?? 0);
   }
   function restoreOriginals(): void {
-    for (const [g, index] of originals) { g.setIndex(index); g.computeBoundingSphere(); }
+    for (const [g, index] of originals) { g.setIndex(index); bumpIndex(g); g.computeBoundingSphere(); }
     originals = new Map();
     primTriangles = new Map(primOriginal);
   }

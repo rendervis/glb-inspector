@@ -514,3 +514,11 @@ select, input[type=number], input[type=search] { font: inherit; color: var(--ink
   .chip-stat__value { font-size: .95rem; }
   .chip-stat__label { font-size: .74rem; line-height: 1.15; overflow-wrap: anywhere; }
 }
+.chip-stat--link { cursor: pointer; }
+.chip-stat--link:hover, .chip-stat--link:focus-visible { filter: brightness(.96); outline: 2px solid currentColor; outline-offset: 1px; }
+@media (max-width: 480px) {
+  /* five buttons (with Pivot): fit on one line at phone width; a horizontal scrollbar would make the bar taller and overlap the version label */
+  .view-modes { scrollbar-width: none; }
+  .view-modes::-webkit-scrollbar { display: none; }
+  .view-mode { padding: .1rem .38rem; font-size: .76rem; min-height: 2rem; }
+}

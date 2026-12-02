@@ -335,6 +335,28 @@ function select(target: Target | null, frame: boolean): boolean {
 }
 
 
+// The Errors / Warnings / To review badges open the Issues tab at that group.
+{
+  const group: Record<string, string> = { errors: 'error', warnings: 'warning', review: 'review' };
+  const openGroup = (stat: string | undefined) => {
+    const id = stat ? group[stat] : undefined;
+    if (!id) return;
+    inspector.activate('issues');
+    if (tabs.isNarrow()) tabs.show('inspector');
+    window.requestAnimationFrame(() => {
+      const section = document.querySelector<HTMLElement>(`#inspector [data-group="${id}"]`);
+      const title = section?.querySelector<HTMLElement>('.group__title');
+      if (!section || !title) return;
+      section.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      title.tabIndex = -1;
+      title.focus({ preventScroll: true });
+    });
+  };
+  const summary = byId('summary');
+  summary.addEventListener('click', (e) => openGroup((e.target as HTMLElement).closest<HTMLElement>('.chip-stat--link')?.dataset.stat));
+  summary.addEventListener('keydown', (e) => { if (e.key !== 'Enter' && e.key !== ' ') return; const chip = (e.target as HTMLElement).closest<HTMLElement>('.chip-stat--link'); if (chip) { e.preventDefault(); openGroup(chip.dataset.stat); } });
+}
+
 const menus = wireMenus([byId<HTMLDetailsElement>('samples-menu'), byId<HTMLDetailsElement>('export-menu')]);
 
 // ---- opening files -----------------------------------------------------------------------------------------------------------

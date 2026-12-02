@@ -21,7 +21,8 @@ export function renderSummary(root: HTMLElement, inspection: Inspection | null, 
   const s = inspection.summary;
   for (const chip of CHIPS) {
     if (chip.hideZero && s[chip.key] === 0) continue;
-    root.append(el('div', { class: `chip-stat chip-stat--${chip.tone}${['errors', 'warnings', 'review'].includes(chip.key) && s[chip.key] > 0 ? ' chip-stat--active' : ''}`, 'data-stat': chip.key },
+    const opens = ['errors', 'warnings', 'review'].includes(chip.key) && s[chip.key] > 0; // click: the list of these findings
+    root.append(el('div', { class: `chip-stat chip-stat--${chip.tone}${opens ? ' chip-stat--active chip-stat--link' : ''}`, 'data-stat': chip.key, ...(opens ? { role: 'button', tabindex: 0, title: `Show the ${chip.many.toLowerCase()} in Issues` } : {}) },
       el('span', { class: 'chip-stat__dot', 'aria-hidden': 'true' }),
       el('strong', { class: 'chip-stat__value' }, String(s[chip.key])),
       el('span', { class: 'chip-stat__label' }, s[chip.key] === 1 ? chip.one : chip.many)));
